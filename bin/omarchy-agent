@@ -1,0 +1,58 @@
+#!/bin/bash
+
+# omarchy:summary=Launch the default coding agent in a terminal
+# omarchy:args=[--inline] [--pick]
+# omarchy:examples=omarchy agent | omarchy agent --inline
+
+# Felan for Omarchy: Omarchy's agent launcher with Felan as a default agent.
+# It sits ahead of Omarchy's own bin on PATH. Any default other than Felan goes
+# to Omarchy's launcher unchanged, so Omarchy updates keep working for them.
+
+stock="${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-agent"
+
+[[ $(omarchy-default-agent) == "felan" ]] || exec "$stock" "$@"
+
+inline=false
+prompt=""
+
+while (($#)); do
+  case "$1" in
+  --inline)
+    inline=true
+    shift
+    ;;
+  --pick)
+    # Felan is already the default, so there is nothing to pick.
+    shift
+    ;;
+  --prompt)
+    prompt=${2:?--prompt needs a value}
+    shift 2
+    ;;
+  *)
+    echo "Unexpected argument: $1" >&2
+    echo "To pass a prompt: omarchy agent prompt \"$*\"" >&2
+    exit 1
+    ;;
+  esac
+done
+
+if ! command -v felan &>/dev/null; then
+  echo "felan is not installed. Install it with: omarchy default agent felan" >&2
+  exit 1
+fi
+
+# Same as Omarchy's launcher: agents won't remember trust for $HOME, so
+# launches from the keybinding or menu start in the work directory instead.
+if [[ $PWD == "$HOME" && -d $HOME/Work ]]; then cd "$HOME/Work" || true; fi
+
+command=(felan)
+# -- keeps a prompt that starts with a dash from being read as an option.
+[[ -n $prompt ]] && command+=(-- "$prompt")
+
+if [[ $inline == "true" ]]; then
+  exec "${command[@]}"
+else
+  # Omarchy's fixed app-id for agent windows, so its window rules apply.
+  exec omarchy-launch-tui --app-id=org.omarchy.agent "${command[@]}"
+fi

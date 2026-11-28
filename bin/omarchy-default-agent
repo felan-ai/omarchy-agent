@@ -1,0 +1,62 @@
+#!/bin/bash
+
+# omarchy:summary=Set and launch the default coding agent
+# omarchy:args=[felan|pi|omp|opencode|ori|claude|codex|grok|openclaw|agy|hermes|copilot|crush|cursor-agent|muse|kimi|qwen|dsh|mcode|kiro-cli|freebuff|kilo|devin|amp|commandcode]
+# omarchy:examples=omarchy default agent | omarchy default agent felan | omarchy default agent claude
+
+# Felan for Omarchy: Omarchy's default agent command with Felan as a choice.
+# It sits ahead of Omarchy's own bin on PATH. Reading the default and choosing
+# any other agent go to Omarchy's command unchanged.
+
+stock="${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-default-agent"
+here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+
+installing=false
+args=("$@")
+if [[ ${1:-} == "--install" ]]; then
+  installing=true
+  shift
+fi
+
+case "${1:-}" in
+felan | felan-code) ;;
+*) exec "$stock" "${args[@]}" ;;
+esac
+
+agent_file="$HOME/.config/omarchy/defaults/agent"
+
+# Felan's documented install is a global npm package. On Omarchy, Node comes
+# from mise, which also needs its shims refreshed to put `felan` on PATH.
+install_felan() {
+  if command -v mise &>/dev/null; then
+    mise where node &>/dev/null || mise install node || return 1
+    mise exec node -- npm install --global @felan-ai/felan || return 1
+    mise reshim
+  else
+    npm install --global @felan-ai/felan || return 1
+  fi
+  hash -r
+  command -v felan &>/dev/null
+}
+
+if ! command -v felan &>/dev/null; then
+  # Like Omarchy's own installs: a menu action has no terminal to show progress
+  # in, so the install runs in a floating one that then opens Felan.
+  if [[ $installing == "false" ]]; then
+    exec omarchy-launch-floating-terminal-with-presentation "$here/omarchy-default-agent" --install felan
+  fi
+  if ! install_felan; then
+    echo "Could not install Felan with npm" >&2
+    exit 1
+  fi
+fi
+
+mkdir -p "$(dirname "$agent_file")"
+printf 'felan\n' >"$agent_file"
+
+if [[ $installing == "true" ]]; then
+  printf '\033[2J\033[3J\033[H'
+  exec "$here/omarchy-agent" --inline
+else
+  exec "$here/omarchy-agent"
+fi

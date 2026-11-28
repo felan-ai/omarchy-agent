@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "felan.bar",
+  "name": "Felan",
+  "version": "0.1.0",
+  "author": "Felan",
+  "license": "MIT",
+  "description": "Felan's daemon, sessions and subscription limits in the Omarchy bar.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Felan",
+    "description": "Sessions that need you or are running, weekly subscription limits with every limit on click, and the daemon's controls.",
+    "category": "AI",
+    "aliases": ["felan"],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
