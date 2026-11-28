@@ -111,7 +111,12 @@ Item {
   }
 
   function connect() {
-    if (endpoint === "" || socket.connected) return
+    if (socket.connected) return
+    // Not found yet (no Felan, or one that couldn't say): ask again.
+    if (endpoint === "") {
+      resolveEndpoint()
+      return
+    }
     socket.connected = true
   }
 
@@ -143,7 +148,7 @@ Item {
     attempted = true
     _failAll("disconnected")
     if (signIn && !(signIn.job && signIn.job.done)) signIn = Object.assign({}, signIn, { error: "disconnected" })
-    _failures++
+    _failures = wasConnected ? 1 : _failures + 1
     // The socket path only changes with Felan itself, but a long run of
     // failures may mean a new install; ask Felan again now and then.
     if (!wasConnected && _failures % 6 === 0) resolveEndpoint()
@@ -315,14 +320,17 @@ Item {
   Process {
     id: resolveProcess
     command: ["sh", "-c",
-      'command -v "$0" >/dev/null || exit 3; "$0" daemon status --json 2>/dev/null || '
-      + 'printf \'{"endpoint":"%s/felan-%s-daemon-v1/production/ipc.sock"}\\n\' "$(realpath /tmp)" "$(id -u)"',
+      'command -v "$0" >/dev/null || exit 3; out=$("$0" daemon status --json 2>/dev/null); '
+      + 'case $out in *\'"endpoint"\'*) printf \'%s\\n\' "$out" ;; '
+      + '*) printf \'{"endpoint":"%s/felan-%s-daemon-v1/production/ipc.sock"}\\n\' "$(realpath /tmp)" "$(id -u)" ;; esac',
       root.felanCommand]
     stdout: StdioCollector { id: resolveOut; waitForEnd: true }
+    onRunningChanged: if (running) resolveDeadline.restart(); else resolveDeadline.stop()
     onExited: function(exitCode) {
       root.cliMissing = exitCode === 3
       var status = Model.parseDaemonStatus(resolveOut.text)
       if (!status) {
+        root._failures++
         reconnectTimer.restart()
         return
       }
@@ -357,9 +365,20 @@ Item {
     }
   }
 
+  // A Felan that hangs while naming its socket is given up on.
+  Timer {
+    id: resolveDeadline
+    interval: 15000
+    onTriggered: resolveProcess.running = false
+  }
+
+  // Quick while someone watches or a daemon command runs, then backing off to
+  // a minute while nothing answers.
   Timer {
     id: reconnectTimer
-    interval: root.panelOpen || root.action !== "" ? 1500 : 10000
+    interval: root.panelOpen || root.action !== ""
+      ? 1500
+      : Math.min(60000, 5000 * Math.pow(2, Math.min(4, Math.max(0, root._failures - 1))))
     onTriggered: root.connect()
   }
 

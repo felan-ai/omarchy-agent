@@ -164,7 +164,8 @@ function sessionRows(entries, home, limit) {
     rows.push({
       session: main.session,
       title: clean(main.title, 160) || clean(main.preview, 160),
-      cwd: clean(main.cwd, 400),
+      // As the daemon gave it, for opening the session there; `place` is for show.
+      cwd: typeof main.cwd === "string" && main.cwd.charAt(0) === "/" && main.cwd.length <= 4096 ? main.cwd : "",
       place: homeRelative(main.cwd, home),
       model: model,
       state: state,
@@ -357,8 +358,8 @@ function setupJob(value) {
   if (!isRecord(value) || typeof value.id !== "string") return null
   var prompt = null
   if (isRecord(value.prompt) && typeof value.prompt.id === "string") {
-    var choices = Array.isArray(value.prompt.choices) ? value.prompt.choices.slice(0, 16).map(function (c) {
-      return { id: clean(c.id, 80), label: clean(c.label, 120) }
+    var choices = Array.isArray(value.prompt.choices) ? value.prompt.choices.slice(0, 16).filter(isRecord).map(function (c) {
+      return { id: String(c.id || ""), label: clean(c.label, 120) }
     }) : []
     prompt = {
       id: value.prompt.id,
@@ -369,9 +370,12 @@ function setupJob(value) {
       choices: choices
     }
   }
+  // Indexes are the daemon's, so they are taken before anything is dropped.
   var links = Array.isArray(value.links) ? value.links.slice(0, 16).map(function (link, index) {
-    return { index: index, label: clean(link.label, 160), url: String(link.url || ""), autoOpen: link.autoOpen === true }
-  }).filter(function (link) { return /^https?:\/\//.test(link.url) }) : []
+    return isRecord(link)
+      ? { index: index, label: clean(link.label, 160), url: String(link.url || ""), autoOpen: link.autoOpen === true }
+      : null
+  }).filter(function (link) { return link !== null && /^https?:\/\//.test(link.url) }) : []
   return {
     id: value.id,
     state: clean(value.state, 20),

@@ -62,10 +62,14 @@ while (($#)); do
   esac
 done
 
-# Run from a checkout when there is one beside this script. Piped from curl
-# there is none, so clone (or update) the managed checkout and run its copy.
-source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)
-if [[ -z $source_dir || ! -f $source_dir/lib/common.sh ]]; then
+# Run from a checkout when this script is a file in one. Piped from curl it is
+# not, so clone (or update) the managed checkout and run its copy; the current
+# directory is never taken for a checkout.
+source_dir=""
+if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
+  source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+fi
+if [[ -z $source_dir || ! -f $source_dir/lib/common.sh || ! -f $source_dir/plugin/manifest.json ]]; then
   command -v git &>/dev/null || {
     echo "error: git is required" >&2
     exit 1
@@ -114,7 +118,9 @@ fi
 mkdir -p "$USER_BIN"
 for name in "${OVERRIDES[@]}"; do
   target="$USER_BIN/$name"
-  if [[ -e $target && ! -L $target ]]; then
+  # Anything there that isn't one of ours, a file or a link of the user's own,
+  # is kept aside for uninstall to put back.
+  if [[ -e $target || -L $target ]] && ! ours "$target"; then
     backup="$target.bak.$(date +%s)"
     mv "$target" "$backup"
     state_set "backup_$name" "$backup"
@@ -127,7 +133,7 @@ say "Linked Omarchy command overrides into $USER_BIN"
 # Each place a PATH is built: the Hyprland session (uwsm), Hyprland itself, whose
 # envs put Omarchy's bin first, and Bash. A file that already puts this
 # directory on PATH, by hand or by an earlier run, is left as it is.
-path_ready() { [[ -f $1 ]] && grep -qF "omarchy-user/bin" "$1"; }
+path_ready() { mentions "$1" "omarchy-user/bin"; }
 
 if ! path_ready "$UWSM_ENV"; then
   mkdir -p "$(dirname "$UWSM_ENV")"
@@ -169,18 +175,42 @@ say "Put $USER_BIN first on PATH (takes effect after logging in again)"
 
 # ---- Setup > Default Agent > Felan -------------------------------------------
 
+# Built with jq so it is valid JSON whatever HOME holds; $HOME stays literal
+# for the menu's shell to expand.
+menu_entry=$(jq -cn \
+  --arg checked '[[ "$(omarchy-default-agent)" == "felan" ]]' \
+  --arg action '"$HOME/.local/share/omarchy-user/bin/omarchy-default-agent" felan' \
+  '{icon: "󰚩", label: "Felan", checked: $checked, action: $action}')
+
 if ! grep -qF '"setup.default.agent.felan"' "$MENU_FILE" 2>/dev/null; then
   if [[ ! -f $MENU_FILE ]]; then
     mkdir -p "$(dirname "$MENU_FILE")"
     template="${OMARCHY_PATH:-/usr/share/omarchy}/config/omarchy/extensions/omarchy-menu.jsonc"
     if [[ -f $template ]]; then cp "$template" "$MENU_FILE"; else printf '{\n}\n' >"$MENU_FILE"; fi
+    state_set menu_created 1
   fi
-  # First in the object, with a trailing comma: Omarchy's menu reader drops
-  # trailing commas and whole-line comments, so this parses whatever follows.
-  insert_block "$MENU_FILE" '^[[:space:]]*[{][[:space:]]*$' "  // $BLOCK_BEGIN
-  \"setup.default.agent.felan\": {\"icon\":\"󰚩\",\"label\":\"Felan\",\"checked\":\"[[ \\\"\$(omarchy-default-agent)\\\" == \\\"felan\\\" ]]\",\"action\":\"$USER_BIN/omarchy-default-agent felan\"},
+  menu_line="  \"setup.default.agent.felan\": $menu_entry,"
+  # First in the top-level object, with a trailing comma: Omarchy's reader
+  # drops trailing commas and whole-line comments, so this parses whatever
+  # follows. A file laid out any other way gets the line by hand instead.
+  if menu_json "$MENU_FILE" | jq -e 'type == "object" and (has("items") | not)' &>/dev/null &&
+    grep -qE '^[[:space:]]*[{][[:space:]]*$' "$MENU_FILE"; then
+    cp "$MENU_FILE" "$MENU_FILE.felan-omarchy.tmp"
+    insert_block "$MENU_FILE" '^[[:space:]]*[{][[:space:]]*$' "  // $BLOCK_BEGIN
+$menu_line
   // $BLOCK_END"
-  say "Added Felan to Setup > Default Agent"
+    if menu_json "$MENU_FILE" | jq -e '."setup.default.agent.felan".label == "Felan"' &>/dev/null; then
+      rm -f "$MENU_FILE.felan-omarchy.tmp"
+      say "Added Felan to Setup > Default Agent"
+    else
+      mv "$MENU_FILE.felan-omarchy.tmp" "$MENU_FILE"
+      warn "couldn't add Felan to $MENU_FILE safely; add this line to its entries by hand:"
+      warn "$menu_line"
+    fi
+  else
+    warn "$MENU_FILE isn't laid out the way this installer edits; add this line to its entries by hand:"
+    warn "$menu_line"
+  fi
 fi
 
 # ---- Default agent --------------------------------------------------------------
@@ -218,10 +248,13 @@ if [[ $bar_mode != skip ]]; then
   ln -sfn "$source_dir/plugin" "$link"
 
   if shell_running; then
-    if on_bar "$AGENTS_WIDGET"; then
-      omarchy-bar put "$PLUGIN_ID" --before "$AGENTS_WIDGET" >/dev/null
-    else
-      omarchy-bar put "$PLUGIN_ID" >/dev/null
+    # Placed once: a second run leaves the panel where it is.
+    if ! on_bar "$PLUGIN_ID"; then
+      if on_bar "$AGENTS_WIDGET"; then
+        omarchy-bar put "$PLUGIN_ID" --before "$AGENTS_WIDGET" >/dev/null
+      else
+        omarchy-bar put "$PLUGIN_ID" >/dev/null
+      fi
     fi
     if [[ $bar_mode == replace ]] && on_bar "$AGENTS_WIDGET"; then
       omarchy-plugin-disable "$AGENTS_WIDGET" >/dev/null

@@ -27,9 +27,17 @@ die() {
 
 has_block() { [[ -f $1 ]] && grep -qF "$BLOCK_BEGIN" "$1"; }
 
+# Removes the block only when its end marker follows its begin marker: with
+# the end edited away, the rest of the file would go with it.
 remove_block() {
-  local file=$1 tmp
+  local file=$1 tmp begin end
   has_block "$file" || return 0
+  begin=$(grep -nF "$BLOCK_BEGIN" "$file" | head -n 1 | cut -d: -f1 || true)
+  end=$(grep -nF "$BLOCK_END" "$file" | tail -n 1 | cut -d: -f1 || true)
+  if [[ -z $end || $end -lt $begin ]]; then
+    warn "$file has a '$BLOCK_BEGIN' line without its '$BLOCK_END'; remove the Felan lines from it by hand"
+    return 0
+  fi
   tmp=$(mktemp)
   awk -v begin="$BLOCK_BEGIN" -v end="$BLOCK_END" '
     index($0, begin) { skip = 1; next }
@@ -68,9 +76,23 @@ state_set() {
   local tmp
   mkdir -p "$(dirname "$STATE_FILE")"
   tmp=$(mktemp)
-  [[ -f $STATE_FILE ]] && grep -v "^$1=" "$STATE_FILE" >"$tmp"
+  if [[ -f $STATE_FILE ]]; then
+    grep -v "^$1=" "$STATE_FILE" >"$tmp" || true
+  fi
   printf '%s=%s\n' "$1" "$2" >>"$tmp"
   mv "$tmp" "$STATE_FILE"
+}
+
+# One of this project's override links, from any checkout of it.
+ours() { [[ -L $1 ]] && grep -qF "Felan for Omarchy" "$1" 2>/dev/null; }
+
+# Whether a file sets something up outside comments.
+mentions() { [[ -f $1 ]] && grep -v -E '^[[:space:]]*(#|--)' "$1" | grep -qF "$2"; }
+
+# The menu file as Omarchy's reader sees it: whole-line // comments and
+# trailing commas dropped, then JSON.
+menu_json() {
+  sed -E '/^[[:space:]]*\/\//d' "$1" | tr '\n' ' ' | sed -E 's/,([[:space:]]*[]}])/\1/g'
 }
 
 # The bar is changed through Omarchy's own commands, which talk to the running

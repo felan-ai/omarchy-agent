@@ -32,7 +32,13 @@ Agents panel, next to it, or not at all. Then log out and back in once.
 | `--yes` | Don't ask; without `--bar` this adds the panel next to Agents |
 
 Running it again is safe. `./uninstall.sh` undoes it and leaves Felan
-installed.
+installed; run it in your desktop session, since the bar is changed through
+the running shell (outside one it says what is left and finishes on the next
+run).
+
+The overrides and the panel are links into the checkout the installer ran
+from: `~/.local/share/felan-omarchy` for the one-line install, or your clone.
+Keep it, or run `./uninstall.sh` before deleting it.
 
 ## What it changes
 
@@ -47,6 +53,8 @@ working for them:
   `felan-omarchy` marker comments, so uninstalling removes exactly those
   lines. A file that already puts the directory on `PATH` is left alone.
 - _Setup > Default Agent > Felan_ in `~/.config/omarchy/extensions/omarchy-menu.jsonc`.
+  A menu file laid out differently from Omarchy's template is left alone, and
+  the installer prints the line to add.
 - `felan` in `~/.config/omarchy/defaults/agent`. The previous default is
   restored on uninstall.
 - The panel plugin, linked into `~/.config/omarchy/plugins/felan.bar` and

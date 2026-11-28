@@ -139,3 +139,18 @@ test('durations use the two largest units', () => {
   assert.deepEqual(plain(Model.durationParts(41 * 60000)), [[41, 'm']]);
   assert.deepEqual(plain(Model.durationParts(-5)), [[0, 'm']]);
 });
+
+test('a session opens in its directory as given, while the shown place is cleaned', () => {
+  const [row] = Model.sessionRows([entry('a', { cwd: '/home/me/My  Projects/x' })], '/home/me');
+  assert.equal(row.cwd, '/home/me/My  Projects/x');
+  assert.equal(row.place, '~/My Projects/x');
+  assert.equal(Model.sessionRows([entry('b', { cwd: 'relative' })], '/home/me')[0].cwd, '');
+});
+
+test('malformed sign-in data is skipped, keeping the daemon link indexes', () => {
+  const job = Model.setupJob({ id: 'j', state: 'running', message: '',
+    prompt: { id: 'p', kind: 'select', message: 'Pick', choices: [null, { id: 'browser', label: 'Browser' }] },
+    links: [null, { label: 'Open', url: 'https://auth.example/x', autoOpen: true }] });
+  assert.equal(Model.browserChoice(job.prompt), 'browser');
+  assert.deepEqual(plain(job.links.map(l => l.index)), [1]);
+});

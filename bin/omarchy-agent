@@ -38,7 +38,7 @@ while (($#)); do
 done
 
 if ! command -v felan &>/dev/null; then
-  echo "felan is not installed. Install it with: omarchy default agent felan" >&2
+  echo "felan is not installed. Install it with: omarchy-default-agent felan" >&2
   exit 1
 fi
 
