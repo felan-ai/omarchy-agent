@@ -134,6 +134,7 @@ say "Linked Omarchy command overrides into $USER_BIN"
 # envs put Omarchy's bin first, and Bash. A file that already puts this
 # directory on PATH, by hand or by an earlier run, is left as it is.
 path_ready() { mentions "$1" "omarchy-user/bin"; }
+path_added=0
 
 if ! path_ready "$UWSM_ENV"; then
   mkdir -p "$(dirname "$UWSM_ENV")"
@@ -142,6 +143,7 @@ if ! path_ready "$UWSM_ENV"; then
 # Omarchy command overrides from Felan for Omarchy, ahead of Omarchy's own.
 export PATH=\"\$HOME/.local/share/omarchy-user/bin:\$PATH\"
 # $BLOCK_END"
+  path_added=1
 fi
 
 if [[ -f $HYPR_CONFIG ]] && ! path_ready "$HYPR_CONFIG"; then
@@ -157,6 +159,7 @@ do
   hl.env(\"PATH\", table.concat(kept, \":\"))
 end
 -- $BLOCK_END"
+  path_added=1
 fi
 
 if ! path_ready "$BASHRC"; then
@@ -170,8 +173,13 @@ case \":\$PATH:\" in
   *) export PATH=\"\$HOME/.local/share/omarchy-user/bin:\$PATH\" ;;
 esac
 # $BLOCK_END"
+  path_added=1
 fi
-say "Put $USER_BIN first on PATH (takes effect after logging in again)"
+if ((path_added)); then
+  say "Put $USER_BIN first on PATH (takes effect after logging in again)"
+else
+  say "$USER_BIN is already on PATH"
+fi
 
 # ---- Setup > Default Agent > Felan -------------------------------------------
 
@@ -272,5 +280,9 @@ if [[ $bar_mode != skip ]]; then
 fi
 
 say ""
-say "Done. Log out and back in once so Omarchy's keybinding and menus find Felan."
+if ((path_added)); then
+  say "Done. Log out and back in once so Omarchy's keybinding and menus find Felan."
+else
+  say "Done."
+fi
 say "Undo with: $source_dir/uninstall.sh"

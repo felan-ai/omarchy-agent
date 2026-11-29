@@ -106,11 +106,14 @@ check "replaces the Agents panel in place" bar_is '["omarchy.clock","felan.bar"]
 check "links the plugin" test -L "$HOME/.config/omarchy/plugins/felan.bar"
 
 # ---- Again: nothing doubles -------------------------------------------------------
-bash "$repo/install.sh" --yes --bar replace >/dev/null
+output=$(bash "$repo/install.sh" --yes --bar replace 2>&1)
 check "second run adds no second Bash block" test "$(count "$HOME/.bashrc" ">>> felan-omarchy >>>")" = 1
 check "second run adds no second menu entry" test "$(count "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" '"setup.default.agent.felan"')" = 1
 check "second run keeps the original previous agent" grep -qx "previous_agent=claude" "$XDG_STATE_HOME/felan-omarchy/state"
 check "second run leaves the panel where it is" test "$(grep -c "omarchy-bar put felan.bar" "$log")" = 1
+check "second run says PATH is already set" grep -qF "is already on PATH" <<<"$output"
+no_relogin() { ! grep -qF "Log out" <<<"$output"; }
+check "and does not ask to log in again" no_relogin
 
 # ---- The overrides ------------------------------------------------------------------
 check "launches Felan in a terminal" test "$(omarchy-agent)" = "launch-tui --app-id=org.omarchy.agent felan"
