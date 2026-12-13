@@ -75,13 +75,22 @@ alias, the agent console, the Agents panel's start button and
 - **Bar icon**: Felan's mark. Dimmed when the daemon is stopped, in the
   theme's urgent color when a session needs your answer. Click to open, right
   click for a new session, middle click to refresh.
-- **Header**: the daemon's state in one line, a new-session button, and the
-  daemon controls (versions, counts, Restart, Stop, Logs, or Start when it is
-  stopped).
+- **Header**: the daemon's state in one line, a new-session button, a
+  new-session-in-a-folder button, and the daemon controls (versions, counts,
+  Restart, Stop, Logs, or Start when it is stopped).
 - **Notice**: the one thing that needs you, if anything. A session waiting
   for an answer, or a Felan update, which opens `felan update` in a terminal.
 - **Sessions**: the five most relevant, waiting and running first, with
-  subagents counted on their session. Click one to open it.
+  subagents counted on their session. Click one to open it. **All sessions**
+  searches every session in every folder, by title and folder; each opens in
+  its own folder.
+- **New session in a folder**: a folder picker that starts at your home
+  folder. Type to filter, <kbd>Enter</kbd> or <kbd>→</kbd> goes into a folder,
+  <kbd>←</kbd> or <kbd>Backspace</kbd> goes up, and the path above the list
+  goes back up with a click. **New session in …** starts Felan in the folder
+  you're in; <kbd>Shift</kbd> <kbd>Enter</kbd>, a Shift-click or the row's
+  **+** starts it in the folder under the cursor. Hidden folders show when the
+  filter starts with a dot.
 - **Weekly limits**: one tile per subscription on a single line, with its
   weekly limit. When a shorter limit, such as the 5-hour one, reaches 75% and
   is above the weekly one, the tile shows that limit instead, since it is the
@@ -90,7 +99,9 @@ alias, the agent console, the Agents panel's start button and
   subscriptions Felan can sign in to.
 
 The arrow keys, <kbd>Enter</kbd> and <kbd>Esc</kbd> work throughout; <kbd>r</kbd>
-refreshes and <kbd>n</kbd> starts a session.
+refreshes, <kbd>n</kbd> starts a session, <kbd>f</kbd> picks a folder for one
+and <kbd>/</kbd> searches all sessions. In the search and the folder picker,
+<kbd>Esc</kbd> clears what you typed, then goes back.
 
 The panel talks to Felan's daemon over its local socket, which only your user
 can open, and runs the `felan` CLI to start, stop, restart and update it. It

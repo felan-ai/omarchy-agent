@@ -76,8 +76,12 @@ function handle(request, greeted) {
     case 'host.status':
       return { result: { state: 'ready', identity, daemonVersion: '0.9.0', protocol: 1, composition: { managerPackage: '@felan-ai/felan', managerVersion: '0.41.0', providerDigest: 'x', configDigest: 'y' },
         active: { sessions: 5, runs: 2, work: 3, attachments: 1, workByKind: { sessions: 2, processes: 1, interactions: scenario === 'waiting' ? 1 : 0, providers: 0 } }, setupNeeds: [] } };
-    case 'sessions.list':
-      return { result: { entries: sessions } };
+    case 'sessions.list': {
+      // Paged like the daemon's: a cursor while more remain.
+      const start = request.params.cursor ? Number(request.params.cursor) : 0;
+      const end = start + (request.params.limit ?? 100);
+      return { result: { entries: sessions.slice(start, end), ...(end < sessions.length ? { cursor: String(end) } : {}) } };
+    }
     case 'host.subscriptions':
       return scenario === 'old' ? { error: 'unavailable' } : { result: { subscriptions: subscriptions() } };
     case 'host.setup.catalog':

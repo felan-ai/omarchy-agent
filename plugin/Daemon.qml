@@ -35,6 +35,12 @@ Item {
   // ---- What the panel shows --------------------------------------------------------
   property var host: null
   property var sessions: []
+  // Every session in every folder, for searching; read when asked for.
+  property var allSessions: []
+  property bool allLoading: false
+  property string allError: ""
+  property int allPageSize: 200
+  property int _allGeneration: 0
   property var subscriptions: []
   property double subscriptionsAt: 0
   property var catalog: null
@@ -169,6 +175,39 @@ Item {
     if (Date.now() - subscriptionsAt > (panelOpen ? 60000 : 300000)) refreshSubscriptions()
   }
 
+  // The daemon pages sessions newest first; this follows its cursor to the
+  // end, stopping at a few thousand.
+  function loadAllSessions() {
+    if (!connected) {
+      allError = "disconnected"
+      return
+    }
+    var generation = ++_allGeneration
+    var entries = []
+    allLoading = true
+    allError = ""
+    var page = function(cursor) {
+      var params = { limit: allPageSize }
+      if (cursor !== "") params.cursor = cursor
+      request("sessions.list", params, function(result, error) {
+        if (generation !== _allGeneration) return
+        if (!result || !Array.isArray(result.entries)) {
+          allLoading = false
+          allError = error || "rejected"
+          return
+        }
+        entries = entries.concat(result.entries)
+        if (typeof result.cursor === "string" && result.cursor !== "" && entries.length < 5000) {
+          page(result.cursor)
+          return
+        }
+        allSessions = Model.sessionRows(entries, home, 0)
+        allLoading = false
+      })
+    }
+    page("")
+  }
+
   function refreshSubscriptions() {
     if (!connected || !canReadSubscriptions) return
     subscriptionsAt = Date.now()
@@ -214,8 +253,10 @@ Item {
     })
   }
 
-  function newSession() {
-    Quickshell.execDetached(["omarchy-launch-tui", "--app-id=org.omarchy.agent", felanCommand])
+  // In `cwd` when given, else wherever the shell runs.
+  function newSession(cwd) {
+    var command = ["omarchy-launch-tui", "--app-id=org.omarchy.agent", felanCommand]
+    Quickshell.execDetached(cwd ? { command: command, workingDirectory: cwd } : command)
   }
 
   function showLogs() {

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
+import Qt.labs.folderlistmodel
 import Quickshell
 import qs.Commons
 import qs.Commons as Commons
@@ -10,7 +11,8 @@ import "Model.js" as Model
 
 // Felan in the Omarchy bar: one icon that says whether a session needs you,
 // and a panel with the daemon's state, its sessions, and the weekly limits of
-// every subscription, each opening to all of its limits.
+// every subscription, each opening to all of its limits. The panel turns into
+// a search of every session, or a folder picker for a new one.
 Panel {
   id: root
   moduleName: "felan.bar"
@@ -34,6 +36,19 @@ Panel {
   property bool adding: false
   property bool cursorActive: false
   property int cursor: 0
+
+  // "home", or what takes the whole panel: "search" through every session, or
+  // "folder" to pick where a new session starts.
+  property string view: "home"
+  // What is typed in the view's filter line.
+  property string query: ""
+  property string folder: ""
+  // The subfolders of `folder`, { name, path }, once read.
+  property var folderEntries: []
+  property bool folderReady: false
+  readonly property var searchResults: Model.searchSessions(felan.allSessions, query, 50)
+  readonly property var folderMatches: Model.filterFolders(folderEntries, query, 300)
+  readonly property var crumbs: Model.folderCrumbs(folder, felan.home, 5)
 
   Commons.Translations {
     id: strings
@@ -134,7 +149,17 @@ Panel {
   // and so do left and right, which moves along the row of tiles.
 
   readonly property var keyTargets: {
-    var t = [{ kind: "new" }, { kind: "daemon" }]
+    var t = []
+    if (view === "search") {
+      for (var r = 0; r < searchResults.rows.length; r++) t.push({ kind: "result", index: r })
+      return t
+    }
+    if (view === "folder") {
+      t.push({ kind: "here" })
+      for (var f = 0; f < folderMatches.length; f++) t.push({ kind: "folder", index: f })
+      return t
+    }
+    t.push({ kind: "new" }, { kind: "newIn" }, { kind: "daemon" })
     if (noticeKind === "waiting" || noticeKind === "update") t.push({ kind: "notice" })
     if (daemonShown || stopped) {
       if (stopped) t.push({ kind: "start" })
@@ -181,11 +206,12 @@ Panel {
     cursor = Math.max(0, Math.min(keyTargets.length - 1, cursor + step))
   }
 
-  function activate() {
+  function activate(modifiers) {
     if (!cursorActive || cursor >= keyTargets.length) return
     var target = keyTargets[cursor]
     switch (target.kind) {
-    case "new": newSession(); break
+    case "new": if (!felan.cliMissing) newSession(); break
+    case "newIn": if (!felan.cliMissing) showFolders(); break
     case "daemon": daemonShown = !daemonShown; break
     case "notice": noticeAction(); break
     case "start": felan.daemonCommand("start"); break
@@ -193,7 +219,15 @@ Panel {
     case "stop": felan.daemonCommand("stop"); break
     case "logs": felan.showLogs(); break
     case "session": openSession(felan.sessions[target.index]); break
-    case "allSessions": allSessions(); break
+    case "allSessions": showSearch(); break
+    case "result": openSession(searchResults.rows[target.index]); break
+    // Enter after typing is about what was typed: nothing matching (or read
+    // yet) starts nothing.
+    case "here": if (query === "" || folderMatches.length > 0) startIn(folder); break
+    case "folder":
+      if (modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) startIn(folderMatches[target.index].path)
+      else enterFolder(folderMatches[target.index].path)
+      break
     case "tile": toggleTile(felan.tiles[target.index]); break
     case "add": toggleAdding(); break
     case "provider": startSignIn(felan.addable[target.index].id, felan.addable[target.index].label); break
@@ -213,9 +247,116 @@ Panel {
     close()
   }
 
-  function allSessions() {
-    Quickshell.execDetached(["omarchy-launch-tui", "--app-id=org.omarchy.agent", felan.felanCommand, "--resume"])
+  // ---- Search and folder views --------------------------------------------------------
+
+  function showSearch() {
+    view = "search"
+    setQuery("")
+    felan.loadAllSessions()
+    focusContent(true)
+  }
+
+  function showFolders() {
+    enterFolder(felan.home || "/")
+    view = "folder"
+    focusContent(true)
+  }
+
+  // Back from a view; from the keyboard, the cursor lands where it left.
+  function showHome(keyboard) {
+    var from = view
+    view = "home"
+    query = ""
+    cursorActive = false
+    cursor = 0
+    if (keyboard) pointAt(from === "search" ? "allSessions" : "newIn")
+    if (panelFlick) panelFlick.contentY = 0
+    focusContent(false)
+  }
+
+  function focusContent(filter) {
+    Qt.callLater(function() {
+      var content = panel.loadedContent
+      if (!content) return
+      if (filter) content.filterInput.forceActiveFocus()
+      else content.forceActiveFocus()
+    })
+  }
+
+  // Typing puts the cursor on the first match: in a folder, the first
+  // subfolder, so Enter goes into it; with nothing typed, on starting here.
+  function setQuery(text) {
+    query = text
+    cursorActive = true
+    cursor = view === "folder" && text !== "" && folderMatches.length > 0 ? 1 : 0
+    pointerGate.reset()
+  }
+
+  function moveInView(step) {
+    pointerGate.reset()
+    cursorActive = true
+    cursor = Math.max(0, Math.min(keyTargets.length - 1, cursor + step))
+  }
+
+  function enterFolder(path) {
+    if (!path) return
+    // The model reads nothing new for the folder it has.
+    if (path === folder) {
+      setQuery("")
+      return
+    }
+    // Cleared first: a folder that is gone is read out while `folder` is set.
+    folderEntries = []
+    folderReady = false
+    folder = path
+    setQuery("")
+  }
+
+  // The subfolders of `path`, once its model has read it. A model made for a
+  // folder that is gone reads the shell's own folder instead, which this leaves out.
+  function readFolder(model, path) {
+    if (path !== folder || model.status !== FolderListModel.Ready) return
+    var entries = []
+    for (var i = 0; i < model.count && i < 5000; i++) {
+      var entry = String(model.get(i, "filePath"))
+      if (Model.parentFolder(entry) === path) entries.push({ name: String(model.get(i, "fileName")), path: entry })
+    }
+    var first = !folderReady
+    folderEntries = entries
+    folderReady = true
+    // Typed before the folder was read: the first match takes the cursor.
+    if (first && query !== "" && cursor === 0 && folderMatches.length > 0) cursor = 1
+  }
+
+  function startIn(path) {
+    if (!path) return
+    felan.newSession(path)
     close()
+  }
+
+  // Keys in a view, before its filter line types them. Left and Backspace
+  // with nothing typed go up a folder, or back from the search.
+  function viewKey(event) {
+    var key = Util.readingKey(event)
+    var target = cursorActive && cursor < keyTargets.length ? keyTargets[cursor] : null
+    if (event.key === Qt.Key_Escape) {
+      if (query !== "") setQuery("")
+      else showHome(true)
+    } else if (Util.editsFilter(event, query)) {
+      setQuery(Util.editedFilter(event, query))
+    } else if ((event.key === Qt.Key_Backspace || key === Qt.Key_Left) && query === "") {
+      if (view === "folder" && folder !== "/") enterFolder(Model.parentFolder(folder))
+      else showHome(true)
+    } else if (event.key === Qt.Key_Up) moveInView(-1)
+    else if (event.key === Qt.Key_Down) moveInView(1)
+    else if (event.key === Qt.Key_PageUp) moveInView(-8)
+    else if (event.key === Qt.Key_PageDown) moveInView(8)
+    else if (key === Qt.Key_Right && target && target.kind === "folder") enterFolder(folderMatches[target.index].path)
+    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) activate(event.modifiers)
+    else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
+      switchPanel((event.modifiers & Qt.ShiftModifier) || event.key === Qt.Key_Backtab ? -1 : 1)
+    else return
+    event.accepted = true
   }
 
   function noticeAction() {
@@ -259,6 +400,8 @@ Panel {
 
   onOpenedChanged: if (opened) {
     nowMs = Date.now()
+    view = "home"
+    query = ""
     cursorActive = false
     cursor = 0
     adding = false
@@ -272,6 +415,31 @@ Panel {
     repeat: true
     running: root.opened
     onTriggered: root.nowMs = Date.now()
+  }
+
+  // The open folder's subfolders, read only while the picker shows. A model
+  // of its own for each folder: one moved on quickly can report the folder it
+  // left, or none at all.
+  Instantiator {
+    model: root.opened && root.view === "folder" && root.folder !== "" ? [root.folder] : []
+    delegate: FolderListModel {
+      id: folderModel
+      required property string modelData
+      folder: Model.folderUrl(modelData)
+      showFiles: false
+      showHidden: true
+      showDotAndDotDot: false
+      sortCaseSensitive: false
+      onStatusChanged: root.readFolder(folderModel, modelData)
+      onCountChanged: root.readFolder(folderModel, modelData)
+    }
+  }
+
+
+  // Lists scroll under a resting pointer; only a moving one takes the cursor.
+  PointerMoveGate {
+    id: pointerGate
+    referenceItem: panel.loadedContent
   }
 
   ShellIpc {
@@ -320,10 +488,13 @@ Panel {
     content: PanelKeyCatcher {
       id: keyCatcher
       property alias panelFlick: panelFlick
+      property alias filterInput: filterInput
       implicitHeight: column.implicitHeight
       anchors.fill: parent
+      // A view's filter line takes the keys, through root.viewKey.
+      blocked: root.view !== "home"
       onMoveRequested: function(dx, dy) { root.moveKey(dx, dy) }
-      onActivateRequested: root.activate()
+      onActivateRequested: function(modifiers) { root.activate(modifiers) }
       onCloseRequested: {
         if (root.openTile !== "" && !felan.signingIn) root.openTile = ""
         else if (root.adding) root.adding = false
@@ -333,6 +504,8 @@ Panel {
       onTextKey: function(t) {
         if (t === "r" || t === "R") felan.refresh()
         else if (t === "n" || t === "N") root.newSession()
+        else if ((t === "f" || t === "F") && !felan.cliMissing) root.showFolders()
+        else if (t === "/" && felan.connected) root.showSearch()
       }
 
       Flickable {
@@ -354,6 +527,7 @@ Panel {
           // ---------- Hero: mark · status · new session, daemon ----------
           PanelHero {
             id: hero
+            visible: root.view === "home"
             width: parent.width
             title: strings.t("title")
             meta: root.statusLine
@@ -378,6 +552,14 @@ Panel {
                   onClicked: root.newSession()
                 }
                 HeroButton {
+                  glyph: "󰉗"
+                  tooltip: strings.t("action.newSessionIn")
+                  hasCursor: root.hasKey("newIn")
+                  enabled: !felan.cliMissing
+                  onHovered: root.pointAt("newIn")
+                  onClicked: root.showFolders()
+                }
+                HeroButton {
                   glyph: "󰇘"
                   tooltip: strings.t("action.daemon")
                   current: root.daemonShown
@@ -391,13 +573,13 @@ Panel {
 
           // ---------- The one thing that needs you ----------
           Notice {
-            visible: root.noticeKind !== ""
+            visible: root.view === "home" && root.noticeKind !== ""
             width: parent.width
           }
 
           // ---------- Daemon: versions, counts, controls ----------
           Column {
-            visible: root.daemonShown || root.stopped
+            visible: root.view === "home" && (root.daemonShown || root.stopped)
             width: parent.width
             spacing: Style.space(8)
 
@@ -471,7 +653,7 @@ Panel {
 
           // ---------- Sessions ----------
           Column {
-            visible: felan.connected
+            visible: root.view === "home" && felan.connected
             width: parent.width
             spacing: Style.space(6)
 
@@ -491,7 +673,7 @@ Panel {
                 text: strings.t("action.allSessions")
                 hasCursor: root.hasKey("allSessions")
                 onHovered: root.pointAt("allSessions")
-                onClicked: root.allSessions()
+                onClicked: root.showSearch()
               }
             }
 
@@ -516,7 +698,7 @@ Panel {
 
           // ---------- Weekly limits ----------
           Column {
-            visible: felan.connected && (felan.tiles.length > 0 || !felan.canReadSubscriptions)
+            visible: root.view === "home" && felan.connected && (felan.tiles.length > 0 || !felan.canReadSubscriptions)
             width: parent.width
             spacing: Style.space(8)
 
@@ -592,6 +774,237 @@ Panel {
             AddList {
               visible: root.adding
               width: parent.width
+            }
+          }
+
+          // ---------- A view: every session to search, or a folder to start in ----------
+          // A steady height, so the panel doesn't jump with each letter typed.
+          Item {
+            visible: root.view !== "home"
+            width: parent.width
+            height: Style.space(460)
+
+            Column {
+              id: viewTop
+              width: parent.width
+              spacing: Style.space(8)
+
+              Item {
+                width: parent.width
+                height: Math.max(backButton.height, filterInput.implicitHeight)
+
+                PanelActionButton {
+                  id: backButton
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: Commons.I18n.rightToLeft ? "󰁔" : "󰁍"
+                  tooltipText: strings.t("action.back")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.body
+                  onClicked: root.showHome(false)
+                }
+
+                FilterInput {
+                  id: filterInput
+                  anchors.left: backButton.right
+                  anchors.leftMargin: Style.space(8)
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  keyHandler: viewKeys
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.title
+                  onTextChanged: if (text !== root.query) root.setQuery(text)
+
+                  Connections {
+                    target: root
+                    function onQueryChanged() { if (filterInput.text !== root.query) filterInput.text = root.query }
+                  }
+                }
+
+                PlainText {
+                  anchors.fill: filterInput
+                  verticalAlignment: Text.AlignVCenter
+                  visible: root.query === "" && filterInput.preeditText === ""
+                  text: root.view === "folder" ? strings.t("folder.placeholder") : strings.t("search.placeholder")
+                  // Faded rather than dim, which darkens and reads as typed on a light theme.
+                  opacity: 0.58
+                  font.pixelSize: Style.font.title
+                }
+
+                Item {
+                  id: viewKeys
+                  Keys.onPressed: function(event) { root.viewKey(event) }
+                }
+              }
+
+              // Where the picker is, each folder on the way a step back up.
+              // Too long a path loses its start, not the folder you're in.
+              Item {
+                visible: root.view === "folder"
+                width: parent.width
+                height: crumbRow.implicitHeight
+                clip: true
+                Row {
+                  id: crumbRow
+                  x: Math.min(0, parent.width - implicitWidth)
+                  Repeater {
+                    model: root.view === "folder" ? root.crumbs : []
+                    Row {
+                      required property var modelData
+                      required property int index
+                      PlainText {
+                        visible: index > 0 && root.crumbs[index - 1].label !== "/"
+                        text: "/"
+                        color: root.dim
+                        font.pixelSize: Style.font.caption
+                      }
+                      TextLink {
+                        text: modelData.label
+                        font.bold: index === root.crumbs.length - 1
+                        onClicked: root.enterFolder(modelData.path)
+                      }
+                    }
+                  }
+                }
+              }
+
+              CursorSurface {
+                id: hereRow
+                visible: root.view === "folder"
+                width: parent.width
+                implicitHeight: Style.spacing.popupRowHeight
+                foreground: root.foreground
+                bordered: true
+                hasCursor: root.hasKey("here")
+
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onEntered: root.pointAt("here")
+                  onClicked: root.startIn(root.folder)
+                }
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(8)
+                  spacing: Style.space(8)
+                  PlainText {
+                    text: "󰐕"
+                    color: root.accent
+                  }
+                  PlainText {
+                    Layout.fillWidth: true
+                    text: strings.t("folder.here").arg(root.crumbs.length > 0 ? root.crumbs[root.crumbs.length - 1].label : "")
+                    font.bold: true
+                  }
+                  PlainText {
+                    visible: hereRow.hasCursor
+                    text: "↵"
+                    color: root.dim
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+              }
+            }
+
+            ListView {
+              id: searchList
+              visible: root.view === "search"
+              anchors.top: viewTop.bottom
+              anchors.topMargin: Style.space(8)
+              anchors.bottom: searchMore.visible ? searchMore.top : parent.bottom
+              width: parent.width
+              clip: true
+              spacing: Style.space(2)
+              boundsBehavior: Flickable.StopAtBounds
+              model: root.view === "search" ? root.searchResults.rows : []
+              ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+              delegate: SessionRow {
+                required property var modelData
+                required property int index
+                width: searchList.width
+                row: modelData
+                rowIndex: index
+                keyKind: "result"
+              }
+              onModelChanged: positionViewAtBeginning()
+
+              Connections {
+                target: root
+                function onCursorChanged() {
+                  if (searchList.visible && root.cursor < searchList.count) searchList.positionViewAtIndex(root.cursor, ListView.Contain)
+                }
+              }
+            }
+
+            PlainText {
+              visible: root.view === "search" && root.searchResults.total === 0
+              anchors.top: viewTop.bottom
+              anchors.topMargin: Style.space(12)
+              width: parent.width
+              wrapMode: Text.WordWrap
+              color: root.dim
+              text: felan.allLoading ? strings.t("search.loading")
+                : felan.allError !== "" ? strings.t("search.failed")
+                : root.query !== "" ? strings.t("search.none").arg(Model.clean(root.query, 60))
+                : strings.t("sessions.none")
+            }
+
+            PlainText {
+              id: searchMore
+              visible: root.view === "search" && root.searchResults.total > root.searchResults.rows.length
+              anchors.bottom: parent.bottom
+              width: parent.width
+              topPadding: Style.space(6)
+              text: strings.tn("search.more", root.searchResults.total)
+                .arg(Commons.I18n.formatNumber(root.searchResults.rows.length))
+                .arg(Commons.I18n.formatNumber(root.searchResults.total))
+              color: root.dim
+              font.pixelSize: Style.font.caption
+            }
+
+            ListView {
+              id: folderList
+              visible: root.view === "folder"
+              anchors.top: viewTop.bottom
+              anchors.topMargin: Style.space(4)
+              anchors.bottom: parent.bottom
+              width: parent.width
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              model: root.view === "folder" ? root.folderMatches : []
+              ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+              delegate: FolderRow {
+                required property var modelData
+                required property int index
+                width: folderList.width
+                entry: modelData
+                rowIndex: index
+              }
+              onModelChanged: positionViewAtBeginning()
+
+              Connections {
+                target: root
+                function onCursorChanged() {
+                  if (!folderList.visible) return
+                  if (root.cursor === 0) folderList.positionViewAtBeginning()
+                  else if (root.cursor - 1 < folderList.count) folderList.positionViewAtIndex(root.cursor - 1, ListView.Contain)
+                }
+              }
+            }
+
+            PlainText {
+              visible: root.view === "folder" && root.folderReady && root.folderMatches.length === 0
+              anchors.top: viewTop.bottom
+              anchors.topMargin: Style.space(12)
+              width: parent.width
+              wrapMode: Text.WordWrap
+              color: root.dim
+              text: root.query !== "" ? strings.t("folder.none").arg(Model.clean(root.query, 60)) : strings.t("folder.empty")
             }
           }
         }
@@ -823,15 +1236,20 @@ Panel {
     id: sessionRow
     property var row: null
     property int rowIndex: 0
+    // "result" in the search, whose rows scroll under a resting pointer.
+    property string keyKind: "session"
     foreground: root.foreground
-    hasCursor: root.hasKey("session", rowIndex)
+    hasCursor: root.hasKey(keyKind, rowIndex)
     implicitHeight: sessionContent.implicitHeight + Style.space(10)
 
     MouseArea {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onEntered: root.pointAt("session", sessionRow.rowIndex)
+      onEntered: if (sessionRow.keyKind === "session") root.pointAt("session", sessionRow.rowIndex)
+      onPositionChanged: function(mouse) {
+        if (sessionRow.keyKind !== "session" && pointerGate.moved(sessionRow, mouse)) root.pointAt(sessionRow.keyKind, sessionRow.rowIndex)
+      }
       onClicked: root.openSession(sessionRow.row)
     }
 
@@ -878,6 +1296,58 @@ Panel {
         color: sessionRow.row && sessionRow.row.state === "waiting" ? root.urgent : root.dim
         font.pixelSize: Style.font.caption
         font.bold: sessionRow.row && sessionRow.row.state !== "idle"
+      }
+    }
+  }
+
+  // A subfolder in the picker: click to go in, or + (Shift-click) to start there.
+  component FolderRow: CursorSurface {
+    id: folderRow
+    property var entry: null
+    property int rowIndex: 0
+    readonly property string name: entry ? Model.clean(entry.name, 120) : ""
+    foreground: root.foreground
+    hasCursor: root.hasKey("folder", rowIndex)
+    implicitHeight: Style.spacing.popupRowHeight
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onPositionChanged: function(mouse) {
+        if (pointerGate.moved(folderRow, mouse)) root.pointAt("folder", folderRow.rowIndex)
+      }
+      onClicked: function(mouse) {
+        if (mouse.modifiers & Qt.ShiftModifier) root.startIn(folderRow.entry.path)
+        else root.enterFolder(folderRow.entry.path)
+      }
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(8)
+      anchors.rightMargin: Style.space(4)
+      spacing: Style.space(8)
+      PlainText {
+        text: "󰉋"
+        color: root.dim
+      }
+      PlainText {
+        Layout.fillWidth: true
+        text: folderRow.name
+      }
+      PanelActionButton {
+        visible: folderRow.hasCursor
+        iconText: "󰐕"
+        tooltipText: strings.t("folder.startIn").arg(folderRow.name)
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        fontSize: Style.font.body
+        onClicked: root.startIn(folderRow.entry.path)
+      }
+      PlainText {
+        text: Commons.I18n.rightToLeft ? "󰅁" : "󰅂"
+        color: root.dim
       }
     }
   }

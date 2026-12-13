@@ -105,12 +105,118 @@ ShellRoot {
               until("Codex to be signed in", function() { var t = tile("Codex"); return t && t.signedIn }, function() {
                 check("Codex shows its weekly limit", tile("Codex").headline.usedPercent, 18)
                 barPanel.toggleTile(tile("Codex"))
-                later(300, function() { shot("codex", finish) })
+                later(300, function() { shot("codex", search) })
               })
             })
           })
         })
       })
+    })
+  }
+
+  // A key as the view's filter line hands it on.
+  function key(code, modifiers) {
+    var event = { key: code, modifiers: modifiers || 0, text: "", accepted: false }
+    barPanel.viewKey(event)
+    return event.accepted
+  }
+
+  // Text as typed into the view's filter line.
+  function type(text) {
+    barPanel.panelFlick.parent.filterInput.text = text
+  }
+
+  function ids(rows) {
+    return rows.map(function(r) { return r.session }).join(",")
+  }
+
+  function folderNames() {
+    return barPanel.folderMatches.map(function(f) { return f.name }).join(",")
+  }
+
+  function search() {
+    console.log("search")
+    daemon.allPageSize = 2
+    barPanel.showSearch()
+    check("the search takes the panel", barPanel.view, "search")
+    until("every session to load", function() { return !daemon.allLoading && daemon.allSessions.length > 0 }, function() {
+      check("every root session, read a page at a time", daemon.allSessions.length, 4)
+      check("nothing typed shows them all", barPanel.searchResults.total, 4)
+      type("touchpad")
+      check("a word from a title", ids(barPanel.searchResults.rows), "s3")
+      type("work/felan markup")
+      check("every word, the folder's too", ids(barPanel.searchResults.rows), "s4")
+      type("nothing like this")
+      check("no match", barPanel.searchResults.total, 0)
+      key(Qt.Key_Escape)
+      check("Esc clears what's typed first", barPanel.query, "")
+      type("install")
+      later(300, function() {
+        shot("search", function() {
+          key(Qt.Key_Escape)
+          key(Qt.Key_Escape)
+          check("then goes back", barPanel.view, "home")
+          check("with the cursor where it left", barPanel.hasKey("allSessions"), true)
+          folders()
+        })
+      })
+    })
+  }
+
+  function folders() {
+    console.log("folders")
+    var base = Quickshell.env("FELAN_BAR_FOLDERS")
+    barPanel.showFolders()
+    check("the picker starts at home", barPanel.folder, Quickshell.env("HOME"))
+    barPanel.enterFolder(base)
+    until("the folder to be read", function() { return barPanel.folderReady }, function() {
+      check("subfolders, not files or hidden ones", folderNames(), "agate,Beta,gamma,link")
+      check("the cursor starts on New session here", barPanel.hasKey("here"), true)
+      type(".")
+      check("a dot shows hidden ones", folderNames(), ".hidden")
+      type("ga")
+      check("names starting with it first", folderNames(), "gamma,agate")
+      check("the cursor on the first", barPanel.hasKey("folder", 0), true)
+      key(Qt.Key_Return)
+      check("Enter goes into it", barPanel.folder, base + "/gamma")
+      check("with the filter cleared", barPanel.query, "")
+      until("gamma to be read", function() { return barPanel.folderReady }, function() {
+        check("its subfolder", folderNames(), "deep")
+        check("the last step is gamma", barPanel.crumbs[barPanel.crumbs.length - 1].label, "gamma")
+        barPanel.enterFolder(barPanel.folder)
+        check("the folder it's in keeps its list", folderNames() + " " + barPanel.folderReady, "deep true")
+        later(300, function() {
+          shot("folder", function() {
+            barPanel.enterFolder(base + "/missing")
+            until("a missing folder to read as empty", function() { return barPanel.folderReady }, function() {
+              check("with nothing in it", folderNames(), "")
+              barPanel.enterFolder(base + "/link")
+              until("a linked folder to be read", function() { return barPanel.folderReady }, function() {
+                check("through the link, as named", barPanel.folderMatches.map(function(f) { return f.path }).join(","), base + "/link/deep")
+                upAndStart(base)
+              })
+            })
+          })
+        })
+      })
+    })
+  }
+
+  // Up a folder, typing faster than it is read, then into gamma to start there.
+  function upAndStart(base) {
+    barPanel.enterFolder(base + "/gamma")
+    key(Qt.Key_Left)
+    check("Left goes up", barPanel.folder, base)
+    type("gam")
+    key(Qt.Key_Return)
+    check("Enter before any match starts nothing", barPanel.opened + " " + barPanel.folder, "true " + base)
+    until("the folder to be read again", function() { return barPanel.folderReady }, function() {
+      check("the first match takes the cursor once read", barPanel.hasKey("folder", 0), true)
+      key(Qt.Key_Return)
+      check("into gamma", barPanel.folder, base + "/gamma")
+      key(Qt.Key_Return)
+      check("Enter on New session here starts it and closes", barPanel.opened, false)
+      finish()
     })
   }
 
@@ -139,7 +245,23 @@ ShellRoot {
     console.log("  info status: " + barPanel.statusLine + "; sessions: " + daemon.sessions.length
       + "; usage request: " + daemon.canReadSubscriptions + "; tiles: " + daemon.tiles.map(function(t) { return t.name }).join(","))
     barPanel.daemonShown = true
-    later(300, function() { shot("panel", finish) })
+    later(300, function() {
+      shot("panel", function() {
+        barPanel.showSearch()
+        until("every session to load", function() { return !daemon.allLoading }, function() {
+          check("every session read", daemon.allError, "")
+          console.log("  info all sessions: " + daemon.allSessions.length)
+          later(300, function() {
+            shot("search", function() {
+              barPanel.showFolders()
+              until("home to be read", function() { return barPanel.folderReady }, function() {
+                later(300, function() { shot("folder", finish) })
+              })
+            })
+          })
+        })
+      })
+    })
   }
 
   function old() {

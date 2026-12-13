@@ -12,7 +12,9 @@
   "status.restarting": "Restarting the daemon after its runs finish…",
   "status.blocked": "Daemon blocked",
 
-  "action.newSession": "New session",
+  "action.newSession": "New session (N)",
+  "action.newSessionIn": "New session in a folder (F)",
+  "action.back": "Back (Esc)",
   "action.daemon": "Daemon",
   "action.start": "Start daemon",
   "action.restart": "Restart",
@@ -39,6 +41,18 @@
   "session.interrupted": "Interrupted",
   "session.cancelling": "Stopping",
   "session.subagents": { "one": "%1 subagent", "other": "%1 subagents" },
+
+  "search.placeholder": "Search all sessions",
+  "search.loading": "Loading sessions…",
+  "search.failed": "Couldn't load the sessions",
+  "search.none": "No sessions match “%1”",
+  "search.more": { "one": "Showing %1 of %2 session; type to narrow it down", "other": "Showing %1 of %2 sessions; type to narrow them down" },
+
+  "folder.placeholder": "Filter folders",
+  "folder.here": "New session in %1",
+  "folder.startIn": "New session in %1 (Shift+Enter)",
+  "folder.empty": "No folders in here",
+  "folder.none": "No folders match “%1”",
 
   "time.now": "now",
   "time.ago": "%1 ago",

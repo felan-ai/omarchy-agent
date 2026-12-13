@@ -12,7 +12,7 @@
 // the current theme or the named one (e.g. flexoki-light).
 
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, chmodSync, copyFileSync, readdirSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, chmodSync, copyFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +59,18 @@ case "$1 $2" in
 esac
 `);
   chmodSync(join(bin, 'felan'), 0o755);
+  // The terminal a session opens in: it notes where and what, and opens nothing.
+  writeFileSync(join(bin, 'omarchy-launch-tui'), `#!/bin/sh
+printf '%s %s\\n' "$PWD" "$*" >> "$FELAN_BAR_LAUNCHES"
+`);
+  chmodSync(join(bin, 'omarchy-launch-tui'), 0o755);
+
+  // Folders for the picker: three to list, a link to one, one hidden, and a
+  // file it leaves out.
+  const folders = join(work, 'folders');
+  for (const name of ['agate', 'Beta', 'gamma/deep', '.hidden']) mkdirSync(join(folders, name), { recursive: true });
+  symlinkSync(join(folders, 'gamma'), join(folders, 'link'));
+  writeFileSync(join(folders, 'notes.txt'), '');
 
   // A home whose current Omarchy theme is the one asked for.
   let home = process.env.HOME;
@@ -79,8 +91,10 @@ esac
     });
 
     const runtime = mkdtempSync(join(work, 'runtime-'));
+    const launches = join(runtime, 'launches');
     const env = { ...process.env, HOME: home, QT_QPA_PLATFORM: 'offscreen', QT_QUICK_BACKEND: 'software', XDG_RUNTIME_DIR: runtime,
-      PATH: live ? process.env.PATH : `${bin}:${process.env.PATH}`, FELAN_BAR_SOCKET: socket, FELAN_BAR_SCENARIO: scenario, FELAN_BAR_SHOTS: shots, FELAN_BAR_THEME: theme };
+      PATH: live ? process.env.PATH : `${bin}:${process.env.PATH}`, FELAN_BAR_SOCKET: socket, FELAN_BAR_SCENARIO: scenario, FELAN_BAR_SHOTS: shots, FELAN_BAR_THEME: theme,
+      FELAN_BAR_FOLDERS: folders, FELAN_BAR_LAUNCHES: launches };
     for (const name of ['WAYLAND_DISPLAY', 'DISPLAY', 'QT_QPA_PLATFORMTHEME']) delete env[name];
 
     const output = await new Promise(done => {
@@ -101,6 +115,12 @@ esac
     // QML that fails to load or a binding that throws is a failure even when every check passes.
     if (process.env.FELAN_BAR_VERBOSE) console.log(output);
     const errors = output.split('\n').filter(line => /(ERROR|WARN).*(\.qml|\.js):\d+/.test(line) || /TypeError|ReferenceError|is not defined|Cannot assign/.test(line));
+    // Only the folder picker starts a session, in the folder picked.
+    const launched = existsSync(launches) ? readFileSync(launches, 'utf8') : '';
+    const wanted = scenario === 'running' ? `${folders}/gamma --app-id=org.omarchy.agent felan\n` : '';
+    if (!live && launched !== wanted) {
+      errors.push(`launched ${JSON.stringify(launched)}, wanted ${JSON.stringify(wanted)}`);
+    }
     const passed = /qml:\s+ALL OK/.test(output);
     console.log(`${scenario}: ${checks.filter(c => c[1] === 'ok').length} passed, ${checks.filter(c => c[1] === 'FAIL').length} failed`);
     for (const check of checks.filter(c => c[1] === 'FAIL')) console.log(`  FAIL ${check[2]}`);

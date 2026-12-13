@@ -66,6 +66,50 @@ test('session titles from the daemon are treated as plain, bounded text', () => 
   assert.equal(row.title, '<img src="https://example.invalid/x"> hi');
 });
 
+test('search: every word in the title or the folder, in order, bounded', () => {
+  const rows = Model.sessionRows([
+    entry('a', { title: 'Touchpad drag', cwd: '/home/me', lastActivity: 3000 }),
+    entry('b', { title: 'Plan the daemon menu', cwd: '/home/me/Work/felan', lastActivity: 2000 }),
+    entry('c', { title: 'Install the design system', cwd: '/home/me/Work/felan', lastActivity: 1000 }),
+  ], '/home/me', 0);
+  const ids = result => result.rows.map(r => r.session).join(',');
+  assert.equal(ids(Model.searchSessions(rows, '')), 'a,b,c');
+  assert.equal(ids(Model.searchSessions(rows, 'TOUCHPAD')), 'a');
+  assert.equal(ids(Model.searchSessions(rows, 'felan  the')), 'b,c');
+  assert.equal(ids(Model.searchSessions(rows, '~/work design')), 'c');
+  assert.equal(Model.searchSessions(rows, 'nothing').total, 0);
+  const bounded = Model.searchSessions(rows, 'a', 2);
+  assert.equal(ids(bounded), 'a,b');
+  assert.equal(bounded.total, 3);
+  assert.equal(Model.searchSessions(undefined, 'x').total, 0);
+});
+
+test('folders: crumbs from home or the root, folded past the limit', () => {
+  const crumbs = (path, max) => Model.folderCrumbs(path, '/home/me', max).map(c => `${c.label}=${c.path}`).join(' ');
+  assert.equal(crumbs('/home/me'), '~=/home/me');
+  assert.equal(crumbs('/home/me/Work/repos'), '~=/home/me Work=/home/me/Work repos=/home/me/Work/repos');
+  assert.equal(crumbs('/usr/lib'), '/=/ usr=/usr lib=/usr/lib');
+  assert.equal(crumbs('/'), '/=/');
+  assert.equal(crumbs('/home/meme'), '/=/ home=/home meme=/home/meme');
+  assert.equal(crumbs('/home/me/a/b/c/d/e', 5), '~=/home/me …=/home/me/a/b c=/home/me/a/b/c d=/home/me/a/b/c/d e=/home/me/a/b/c/d/e');
+  assert.equal(Model.parentFolder('/home/me'), '/home');
+  assert.equal(Model.parentFolder('/home'), '/');
+  assert.equal(Model.parentFolder('/'), '/');
+  assert.equal(Model.folderUrl('/home/me/a b/#x'), 'file:///home/me/a%20b/%23x');
+  assert.equal(Model.folderUrl('/'), 'file:///');
+});
+
+test('folders: filtered by name, starting matches first, hidden ones on a dot', () => {
+  const entries = ['agate', 'Beta', 'gamma', '.hidden'].map(name => ({ name, path: `/x/${name}` }));
+  const names = (query, limit) => Model.filterFolders(entries, query, limit).map(e => e.name).join(',');
+  assert.equal(names(''), 'agate,Beta,gamma');
+  assert.equal(names('GA'), 'gamma,agate');
+  assert.equal(names('.'), '.hidden');
+  assert.equal(names('.hid'), '.hidden');
+  assert.equal(names('zzz'), '');
+  assert.equal(names('', 2), 'agate,Beta');
+});
+
 test('host status summary', () => {
   const summary = Model.hostSummary({ state: 'ready', daemonVersion: '0.8.6', composition: { managerVersion: '0.40.9' },
     active: { sessions: 8, runs: 2, work: 3, attachments: 2, workByKind: { sessions: 2, processes: 1, interactions: 1, providers: 0 } }, setupNeeds: [] });

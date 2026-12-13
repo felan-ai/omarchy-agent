@@ -183,6 +183,24 @@ function sessionRows(entries, home, limit) {
   return rows.slice(0, limit || rows.length)
 }
 
+// Sessions whose title and folder hold every word of the query, in the order
+// given: at most `limit` of them, and how many matched in all.
+function searchSessions(rows, query, limit) {
+  var list = Array.isArray(rows) ? rows : []
+  var terms = String(query || "").toLowerCase().split(/\s+/).filter(function (term) { return term !== "" })
+  var matched = []
+  var total = 0
+  for (var i = 0; i < list.length; i++) {
+    var text = (list[i].title + " " + list[i].place).toLowerCase()
+    var all = true
+    for (var j = 0; j < terms.length && all; j++) all = text.indexOf(terms[j]) >= 0
+    if (!all) continue
+    total++
+    if (!limit || matched.length < limit) matched.push(list[i])
+  }
+  return { rows: matched, total: total }
+}
+
 function countState(rows, state) {
   var count = 0
   for (var i = 0; i < rows.length; i++) if (rows[i].state === state) count++
@@ -195,6 +213,61 @@ function barState(connected, rows) {
   if (countState(rows, "waiting") > 0) return "attention"
   if (countState(rows, "running") > 0) return "busy"
   return "idle"
+}
+
+// ---- Folders ----------------------------------------------------------------------------
+
+function parentFolder(path) {
+  var text = String(path || "")
+  var cut = text.lastIndexOf("/")
+  return cut > 0 ? text.slice(0, cut) : "/"
+}
+
+// A local path as the file URL Qt's folder model reads.
+function folderUrl(path) {
+  return "file://" + String(path || "/").split("/").map(encodeURIComponent).join("/")
+}
+
+// The way down to `path`, one step per folder, with home as "~". Past `max`
+// steps the middle ones fold into "…", which goes to the folder above those shown.
+function folderCrumbs(path, home, max) {
+  var text = String(path || "/")
+  var crumbs = []
+  var at = ""
+  if (home && home !== "/" && (text === home || text.indexOf(home + "/") === 0)) {
+    crumbs.push({ label: "~", path: home })
+    at = home
+  } else crumbs.push({ label: "/", path: "/" })
+  var names = text.slice(at.length).split("/")
+  for (var i = 0; i < names.length; i++) {
+    if (names[i] === "") continue
+    at += "/" + names[i]
+    crumbs.push({ label: clean(names[i], 60), path: at })
+  }
+  if (max && crumbs.length > max) {
+    var tail = crumbs.slice(crumbs.length - (max - 2))
+    crumbs = [crumbs[0], { label: "…", path: parentFolder(tail[0].path) }].concat(tail)
+  }
+  return crumbs
+}
+
+// The subfolders ({ name, path }) whose name holds the query, those starting
+// with it first. Hidden ones come up only for a query that starts with a dot.
+function filterFolders(entries, query, limit) {
+  var list = Array.isArray(entries) ? entries : []
+  var q = String(query || "").toLowerCase()
+  var hidden = q.charAt(0) === "."
+  var starting = []
+  var containing = []
+  for (var i = 0; i < list.length; i++) {
+    var name = String(list[i].name)
+    if (name.charAt(0) === "." && !hidden) continue
+    var at = name.toLowerCase().indexOf(q)
+    if (at === 0) starting.push(list[i])
+    else if (at > 0) containing.push(list[i])
+  }
+  var out = starting.concat(containing)
+  return limit ? out.slice(0, limit) : out
 }
 
 // ---- Subscriptions ----------------------------------------------------------------------
