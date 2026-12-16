@@ -156,11 +156,12 @@ function conflict(choice, binds, current) {
     && (bind.modmask === choice.mask || bind.ignore_mods === true || bind.ignoremods === true))) return 'busy';
 }
 
-// Hyprland rebuilds Lua callback addresses and registry IDs on reload. Real
-// dispatcher arguments (including numeric workspace IDs) must still match.
+// Hyprland 0.57 reports display-only IDs for both forms of Lua binding.
+// Preserve dispatcher names and real arguments, including workspace numbers.
 function signature(bind) {
-  if (/^function:\s*0x[\da-f]+$/i.test(bind.dispatcher)) {
-    bind = { ...bind, dispatcher: 'function' };
+  const callback = /^function:\s*0x[\da-f]+$/i.test(bind.dispatcher);
+  if (callback || /^HL\.Dispatcher\([a-zA-Z0-9_]+\)$/.test(bind.dispatcher)) {
+    bind = { ...bind, dispatcher: callback ? 'function' : bind.dispatcher };
     if (/^\d+$/.test(bind.arg)) bind.arg = 'callback';
   }
   return JSON.stringify(Object.fromEntries(Object.keys(bind).sort().map(key => [key, bind[key]])));

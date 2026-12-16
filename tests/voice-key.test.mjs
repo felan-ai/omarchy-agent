@@ -391,6 +391,18 @@ test('verification allows renumbered Lua callbacks but not changed dispatcher ar
   assert.deepEqual(g.run(['apply', 'F8']), { ok: false, error: 'failed' });
 });
 
+test('panel-only restores dictation when Hyprland renumbers Lua dispatchers, but still verifies their names', t => {
+  const action = binding('PRINT', 0, { dispatcher: 'HL.Dispatcher(exec_cmd)', arg: '469' });
+  const make = replacement => fixture(t, { value: 'right-option', binds: [...stock(), action],
+    afterBinds: [...stock(), { ...action, ...replacement }] });
+  const f = make({ arg: '473' });
+  assert.deepEqual(f.run(['apply', 'off']), { ok: true, value: 'off' });
+  assert.equal(f.readConfig(), '-- personal binding\n');
+  const g = make({ dispatcher: 'HL.Dispatcher(global)', arg: '473' });
+  assert.deepEqual(g.run(['apply', 'off']), { ok: false, error: 'failed' });
+  assert.equal(g.readConfig(), '-- personal binding\n' + block('right-option'));
+});
+
 test('verification accepts explicit keycode-only resulting press and release pairs', t => {
   const f = fixture(t, { afterBinds: voice('F8').map(bind => ({ ...bind, key: '', keycode: 74 })) });
   assert.deepEqual(f.run(['apply', 'F8']), { ok: true, value: 'F8' });
