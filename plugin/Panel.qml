@@ -32,14 +32,14 @@ Panel {
   property double nowMs: Date.now()
   // The tile whose limits are open below the row, "" for none.
   property string openTile: ""
-  property bool daemonShown: false
+  property bool moreOpen: false
   property bool adding: false
   property bool cursorActive: false
   property int cursor: 0
 
-  // "home", or what takes the whole panel: "search" through every session, or
-  // "folder" to pick where a new session starts.
+  // Home, session search, folder picker or Voice settings.
   property string view: "home"
+  onViewChanged: if (view !== "home") moreOpen = false
   // What is typed in the view's filter line.
   property string query: ""
   property string folder: ""
@@ -62,6 +62,113 @@ Panel {
     panelOpen: root.opened
     clientVersion: "felan-bar/0.1.0"
     onSignedIn: function(setupId) { root.openTile = "" }
+  }
+
+  // ShellIpc elects one handler for the desktop. Other monitors render that
+  // owner's controller; their idle controllers never start a bridge. Losing
+  // the owner ends its call, and a replacement starts idle (also on reload).
+  property alias ownedVoice: voiceController
+  readonly property var voiceHost: {
+    var revision = Commons.IpcRegistry.revision
+    var handler = Commons.IpcRegistry.handlerFor(root.ipcTarget)
+    return handler ? handler.voiceHost() : null
+  }
+  readonly property var voice: voiceHost ? voiceHost.ownedVoice : null
+  readonly property var voiceDaemon: voiceHost ? voiceHost.daemon : null
+  readonly property bool voiceConnected: !!voiceDaemon && voiceDaemon.connected
+  readonly property var panelSettings: panel.loadedContent ? panel.loadedContent.voiceSettings : null
+  readonly property var panelVoiceControls: panel.loadedContent ? panel.loadedContent.voiceControls : null
+  readonly property var voiceActions: panelVoiceControls ? panelVoiceControls.actions : []
+  readonly property string voiceCursorKind: cursorActive && cursor >= 0 && cursor < keyTargets.length
+    ? keyTargets[cursor].kind : ""
+  readonly property bool voiceLocked: !!bar && !!bar.sessionLocked
+  onVoiceLockedChanged: if (voiceLocked) {
+    moreOpen = false
+    if (view === "voice") showHome(false)
+    voiceController.cancel()
+  }
+  readonly property bool canConfigureVoice: felan.connected && voiceConnected && !!voice && voice.supported && !voiceLocked
+  onCanConfigureVoiceChanged: if (!canConfigureVoice && view === "voice") showHome(false)
+  property alias talkKey: talkKeyController
+  readonly property string shortcutValue: talkKeyController.value
+  readonly property bool shortcutEnabled: shortcutValue !== "off"
+  readonly property string shortcutLabel: shortcutValue === "right-option" ? strings.t("voice.rightOption")
+    : shortcutValue === "off" ? strings.t("voice.panelOnly") : shortcutValue
+
+  Voice { id: voiceController; daemon: felan }
+  VoiceKey {
+    id: talkKeyController
+    detectedValue: root.managedVoiceShortcut(voiceBindings.text)
+    blocked: !root.opened || root.voiceLocked || !root.canConfigureVoice
+      || !root.voice || root.voice.active || root.voice.held || root.voice.saving
+  }
+
+  // Only an explicit search selection steers an ongoing conversation. Never
+  // start Voice just because the user is browsing sessions.
+  Binding {
+    target: root.voice
+    property: "searchFocus"
+    when: !!root.voice && root.opened && !root.voiceLocked && root.view === "search"
+    value: root.query.trim() && root.cursorActive && root.cursor < root.searchResults.rows.length
+      ? root.searchResults.rows[root.cursor].session : ""
+  }
+
+  Commons.WatchedFile {
+    id: voiceBindings
+    path: (Quickshell.env("HOME") || "") + "/.config/hypr/bindings.lua"
+    onTextChanged: talkKeyController.clearOverride()
+  }
+
+  // Only advertise the opt-in installed by lib/common.sh, never an arbitrary
+  // mention or a commented command. Reading Lua does not execute it.
+  function managedVoiceShortcut(text) {
+    var lines = text.split("\n")
+    var begin = "-- >>> felan-omarchy voice-key >>>"
+    var end = "-- <<< felan-omarchy voice-key <<<"
+    var first = -1, last = -1, starts = 0, ends = 0
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf(begin) >= 0) { starts++; if (lines[i] === begin) first = i }
+      if (lines[i].indexOf(end) >= 0) { ends++; if (lines[i] === end) last = i }
+    }
+    if (starts !== 1 || ends !== 1 || first < 0 || last <= first) return "off"
+    var managed = lines.slice(first + 1, last).join("\n")
+    if (/--\[=*\[/.test(managed)) return "off"
+    var block = managed.split("\n").filter(function(line) { return !/^\s*--/.test(line) }).join("\n")
+    if ((block.match(/o\.bind_hold\(/g) || []).length !== 1) return "off"
+    if (/^\s*o\.bind_hold\(key, "Start Felan Voice", "omarchy-shell felan\.bar voiceDown", "Release Felan Voice", "omarchy-shell felan\.bar voiceUp", hold\)\s*$/m.test(block)) return "right-option"
+    var match = /^\s*o\.bind_hold\("(F[1-9]|F1[0-2]|CTRL \+ ALT \+ V|CTRL \+ SHIFT \+ SPACE|SUPER \+ SHIFT \+ V)", "Start Felan Voice", "omarchy-shell felan\.bar voiceDown", "Release Felan Voice", "omarchy-shell felan\.bar voiceUp"\)\s*$/m.exec(block)
+    if (!match) return "off"
+    return ({ "CTRL + ALT + V": "Ctrl+Alt+V", "CTRL + SHIFT + SPACE": "Ctrl+Shift+Space",
+      "SUPER + SHIFT + V": "Super+Shift+V" })[match[1]] || match[1]
+  }
+
+  // Resolve only actual daemon rows: a voice title/id is not enough to pick
+  // the session's working directory. Search the full list on explicit demand.
+  property string pendingVoiceSession: ""
+  function openVoiceSession() {
+    if (!voice || !voice.focus || !voiceConnected) return
+    pendingVoiceSession = voice.focus
+    if (!resolveVoiceSession()) voiceDaemon.loadAllSessions()
+  }
+
+  function resolveVoiceSession() {
+    if (pendingVoiceSession === "" || !voiceConnected) return false
+    var rows = voiceDaemon.sessions.concat(voiceDaemon.allSessions)
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].session !== pendingVoiceSession) continue
+      pendingVoiceSession = ""
+      openSession(rows[i])
+      return true
+    }
+    return false
+  }
+
+  Connections {
+    target: root.voiceDaemon
+    function onAllLoadingChanged() {
+      if (!root.voiceDaemon.allLoading && !root.resolveVoiceSession()) root.pendingVoiceSession = ""
+    }
+    function onConnectedChanged() { if (!root.voiceConnected) root.pendingVoiceSession = "" }
   }
 
   // ---- What the panel says -----------------------------------------------------------
@@ -101,7 +208,8 @@ Panel {
     return ""
   }
 
-  readonly property color barIconColor: felan.barState === "off" ? Qt.darker(barForeground, 1.55)
+  readonly property color barIconColor: voice && (voice.error !== "" || (voice.active && !voice.micMuted)) ? urgent
+    : voice && (voice.active || voice.held) ? accent : felan.barState === "off" ? Qt.darker(barForeground, 1.55)
     : felan.barState === "attention" ? urgent : barForeground
 
   function duration(ms) {
@@ -150,25 +258,32 @@ Panel {
 
   readonly property var keyTargets: {
     var t = []
+    if (!opened || voiceLocked) return t
+    if (view === "home" && moreOpen) {
+      if (canConfigureVoice) t.push({ kind: "settings" })
+      if (!felan.cliMissing) t.push({ kind: "logs" })
+      if (felan.connected && felan.action === "") t.push({ kind: "restart" }, { kind: "stop" })
+      return t
+    }
+    if (view === "voice") {
+      if (panelSettings) for (var p = 0; p < panelSettings.rows.length; p++) {
+        if (panelSettings.field !== "talkKey" || !panelSettings.rows[p].disabled) t.push({ kind: "preference", index: p })
+      }
+      // Enter in an empty filter must never fall through to End call.
+      return panelSettings && panelSettings.picking ? t : withVoiceTargets(t)
+    }
     if (view === "search") {
       for (var r = 0; r < searchResults.rows.length; r++) t.push({ kind: "result", index: r })
-      return t
+      return t.length ? withVoiceTargets(t) : t
     }
     if (view === "folder") {
       t.push({ kind: "here" })
       for (var f = 0; f < folderMatches.length; f++) t.push({ kind: "folder", index: f })
-      return t
+      return withVoiceTargets(t)
     }
-    t.push({ kind: "new" }, { kind: "newIn" }, { kind: "daemon" })
+    t.push({ kind: "new" }, { kind: "newIn" }, { kind: "more" })
     if (noticeKind === "waiting" || noticeKind === "update") t.push({ kind: "notice" })
-    if (daemonShown || stopped) {
-      if (stopped) t.push({ kind: "start" })
-      else {
-        t.push({ kind: "restart" })
-        t.push({ kind: "stop" })
-      }
-      t.push({ kind: "logs" })
-    }
+    if (stopped) t.push({ kind: "start" }, { kind: "logs" })
     if (felan.connected) {
       var shown = Math.min(5, felan.sessions.length)
       for (var i = 0; i < shown; i++) t.push({ kind: "session", index: i })
@@ -178,7 +293,12 @@ Panel {
       if (adding) for (var k = 0; k < felan.addable.length; k++) t.push({ kind: "provider", index: k })
       if (openTileData && felan.signIn) t.push({ kind: "signinCancel" })
     }
-    return t
+    return withVoiceTargets(t)
+  }
+
+  function withVoiceTargets(targets) {
+    for (var i = 0; i < voiceActions.length; i++) targets.push({ kind: voiceActions[i] })
+    return targets
   }
 
   function hasKey(kind, index) {
@@ -207,17 +327,23 @@ Panel {
   }
 
   function activate(modifiers) {
-    if (!cursorActive || cursor >= keyTargets.length) return
+    if (!opened || voiceLocked || !cursorActive || cursor < 0 || cursor >= keyTargets.length) return
     var target = keyTargets[cursor]
+    if (moreOpen) { activateMore(target.kind); return }
+    if (target.kind.indexOf("voice") === 0) {
+      if (panelVoiceControls) panelVoiceControls.activate(target.kind)
+      return
+    }
     switch (target.kind) {
     case "new": if (!felan.cliMissing) newSession(); break
     case "newIn": if (!felan.cliMissing) showFolders(); break
-    case "daemon": daemonShown = !daemonShown; break
+    case "more": toggleMore(true); break
+    case "preference": panelSettings.activate(target.index); break
     case "notice": noticeAction(); break
-    case "start": felan.daemonCommand("start"); break
-    case "restart": felan.daemonCommand("restart"); break
-    case "stop": felan.daemonCommand("stop"); break
-    case "logs": felan.showLogs(); break
+    case "start": if (view === "home" && stopped) felan.daemonCommand("start"); break
+    case "logs":
+      if (view === "home" && stopped) { felan.showLogs(); close() }
+      break
     case "session": openSession(felan.sessions[target.index]); break
     case "allSessions": showSearch(); break
     case "result": openSession(searchResults.rows[target.index]); break
@@ -236,6 +362,37 @@ Panel {
   }
 
   // ---- Actions ----------------------------------------------------------------------
+
+  function toggleMore(keyboard) {
+    if (!opened || view !== "home" || voiceLocked) return
+    if (moreOpen) { closeMore(); return }
+    if (panelFlick) panelFlick.contentY = 0
+    moreOpen = true
+    cursor = 0
+    cursorActive = !!keyboard
+    pointerGate.reset()
+    focusContent(false)
+  }
+
+  function closeMore() {
+    moreOpen = false
+    pointAt("more")
+    pointerGate.reset()
+    focusContent(false)
+  }
+
+  function activateMore(kind) {
+    if (!opened || view !== "home" || !moreOpen || voiceLocked) return
+    if (kind === "settings") { showVoiceSettings(); return }
+    if (kind === "logs" && !felan.cliMissing) {
+      closeMore()
+      felan.showLogs()
+      close()
+    } else if ((kind === "restart" || kind === "stop") && felan.connected && felan.action === "") {
+      closeMore()
+      felan.daemonCommand(kind)
+    }
+  }
 
   function newSession() {
     felan.newSession()
@@ -262,14 +419,25 @@ Panel {
     focusContent(true)
   }
 
+  function showVoiceSettings() {
+    if (!opened || view !== "home" || !canConfigureVoice) return
+    moreOpen = false
+    view = "voice"
+    setQuery("")
+    if (panelFlick) panelFlick.contentY = 0
+    voice.showSettings(root)
+    focusContent(false)
+  }
+
   // Back from a view; from the keyboard, the cursor lands where it left.
   function showHome(keyboard) {
     var from = view
+    if (from === "voice" && voice) voice.hideSettings(root)
     view = "home"
     query = ""
     cursorActive = false
     cursor = 0
-    if (keyboard) pointAt(from === "search" ? "allSessions" : "newIn")
+    if (keyboard) pointAt(from === "voice" ? "more" : from === "search" ? "allSessions" : "newIn")
     if (panelFlick) panelFlick.contentY = 0
     focusContent(false)
   }
@@ -277,8 +445,9 @@ Panel {
   function focusContent(filter) {
     Qt.callLater(function() {
       var content = panel.loadedContent
-      if (!content) return
+      if (!root.opened || !content) return
       if (filter) content.filterInput.forceActiveFocus()
+      else if (root.moreOpen) content.menuKeys.forceActiveFocus()
       else content.forceActiveFocus()
     })
   }
@@ -340,19 +509,28 @@ Panel {
     var key = Util.readingKey(event)
     var target = cursorActive && cursor < keyTargets.length ? keyTargets[cursor] : null
     if (event.key === Qt.Key_Escape) {
-      if (query !== "") setQuery("")
+      if (view === "voice" && panelSettings.confirmingTalkKey) panelSettings.back()
+      else if (query !== "") setQuery("")
+      else if (view === "voice") panelSettings.back()
       else showHome(true)
     } else if (Util.editsFilter(event, query)) {
       setQuery(Util.editedFilter(event, query))
     } else if ((event.key === Qt.Key_Backspace || key === Qt.Key_Left) && query === "") {
       if (view === "folder" && folder !== "/") enterFolder(Model.parentFolder(folder))
+      else if (view === "voice") panelSettings.back()
       else showHome(true)
     } else if (event.key === Qt.Key_Up) moveInView(-1)
     else if (event.key === Qt.Key_Down) moveInView(1)
     else if (event.key === Qt.Key_PageUp) moveInView(-8)
     else if (event.key === Qt.Key_PageDown) moveInView(8)
+    else if (view === "voice" && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
+      cursorActive = true
+      cursor = event.key === Qt.Key_Home ? 0 : Math.max(0, keyTargets.length - 1)
+    }
     else if (key === Qt.Key_Right && target && target.kind === "folder") enterFolder(folderMatches[target.index].path)
-    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) activate(event.modifiers)
+    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+      if (!event.isAutoRepeat) activate(event.modifiers)
+    }
     else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
       switchPanel((event.modifiers & Qt.ShiftModifier) || event.key === Qt.Key_Backtab ? -1 : 1)
     else return
@@ -398,7 +576,11 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  onOpenedChanged: if (opened) {
+  onOpenedChanged: if (!opened) {
+    moreOpen = false
+    if (voice) voice.hideSettings(root)
+  } else {
+    moreOpen = false
     nowMs = Date.now()
     view = "home"
     query = ""
@@ -407,8 +589,9 @@ Panel {
     adding = false
     if (!felan.signingIn) openTile = ""
     if (panelFlick) panelFlick.contentY = 0
-    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    Qt.callLater(function() { if (root.opened && panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   }
+  Component.onDestruction: if (voice) voice.hideSettings(root)
 
   Timer {
     interval: 30000
@@ -444,6 +627,15 @@ Panel {
 
   ShellIpc {
     target: root.ipcTarget
+    onEnabledChanged: if (!enabled) voiceController.cancel()
+    // Object lookup is for sibling monitor widgets; IPC stringifies only the
+    // QObject handle. voiceStatus deliberately returns no private content.
+    function voiceHost(): var { return root }
+    function voiceDown(): void { if (root.voice && !root.voiceLocked) root.voice.down() }
+    function voiceUp(): void { if (root.voice) root.voice.up() }
+    function voiceStatus(): string {
+      return root.voice && root.voice.inCall ? "call" : root.voice && root.voice.active ? "ptt" : "off"
+    }
     function open(): void { root.open() }
     function close(): void { root.close() }
     function show(): void { root.open() }
@@ -457,7 +649,14 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    tooltipText: root.opened ? "" : root.statusLine
+    labelText: root.voice && root.voice.active ? (root.voice.micMuted ? "󰍭" : "󰍬")
+      : root.voice && root.voice.error !== "" ? "!" : ""
+    tooltipText: root.opened ? "" : root.voice && root.voice.error !== "" ? strings.t("voice.failed")
+      : root.voice && (root.voice.active || root.voice.held)
+        ? strings.t("voice.modeMic").arg(strings.t(root.voice.phase === "speaking" ? "voice.speaking"
+          : root.voice.phase === "connecting" ? "voice.connecting" : root.voice.micMuted ? "voice.muted" : "voice.listening"))
+          .arg(strings.t(root.voice.micMuted ? "voice.micOff" : "voice.micOn"))
+      : root.statusLine
     iconComponent: Component {
       Item {
         FelanMark {
@@ -489,28 +688,73 @@ Panel {
       id: keyCatcher
       property alias panelFlick: panelFlick
       property alias filterInput: filterInput
-      implicitHeight: column.implicitHeight
+      property alias voiceControls: panelVoice
+      property alias voiceSettings: voiceSettings
+      property alias menuKeys: moreLayer
+      property Item moreTrigger: null
+      implicitHeight: Math.max(column.implicitHeight + voiceFooter.height + (voiceFooter.visible ? Style.space(14) : 0),
+        root.moreOpen ? moreMenu.y + Math.min(moreMenu.implicitHeight, Style.space(460)) : 0)
       anchors.fill: parent
       // A view's filter line takes the keys, through root.viewKey.
-      blocked: root.view !== "home"
+      blocked: root.view === "voice" ? voiceSettings.picking && !voiceSettings.confirmingTalkKey : root.view !== "home"
       onMoveRequested: function(dx, dy) { root.moveKey(dx, dy) }
       onActivateRequested: function(modifiers) { root.activate(modifiers) }
       onCloseRequested: {
-        if (root.openTile !== "" && !felan.signingIn) root.openTile = ""
+        if (root.moreOpen) root.closeMore()
+        else if (root.view === "voice") voiceSettings.back()
+        else if (root.openTile !== "" && !felan.signingIn) root.openTile = ""
         else if (root.adding) root.adding = false
         else root.close()
       }
-      onTabRequested: function(direction) { root.switchPanel(direction) }
-      onTextKey: function(t) {
-        if (t === "r" || t === "R") felan.refresh()
+      onTabRequested: function(direction) {
+        if (root.moreOpen) root.closeMore()
+        root.switchPanel(direction)
+      }
+      onTextKey: function(t, modifiers) {
+        if (!root.opened || root.voiceLocked || root.view !== "home") return
+        if (t === "," && (modifiers & Qt.ControlModifier)) root.showVoiceSettings()
+        else if (root.moreOpen) return
+        else if (t === "r" || t === "R") felan.refresh()
         else if (t === "n" || t === "N") root.newSession()
         else if ((t === "f" || t === "F") && !felan.cliMissing) root.showFolders()
         else if (t === "/" && felan.connected) root.showSearch()
       }
 
+      // Stable footer: scrolling sessions, subscriptions or search results
+      // never hides End call. The controller outlives this lazy content.
+      Item {
+        id: voiceFooter
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: root.opened && root.voiceConnected && !!root.voice && !root.voiceLocked
+          && (root.view === "home" || root.voice.active || root.voice.error !== "")
+        height: visible ? panelVoice.implicitHeight + Style.space(12) : 0
+
+        PanelSeparator { foreground: root.foreground }
+
+        VoiceControls {
+          id: panelVoice
+          objectName: "panelVoiceControls"
+          width: parent.width
+          anchors.bottom: parent.bottom
+          voice: root.voice
+          cursorKind: root.voiceCursorKind
+          shortcutEnabled: root.shortcutEnabled
+          shortcutLabel: root.shortcutLabel
+          onPointAt: function(kind) { root.pointAt(kind) }
+          onOpenSession: root.openVoiceSession()
+          onUpdateRequested: { felan.runUpdate(); root.close() }
+        }
+      }
+
       Flickable {
         id: panelFlick
-        anchors.fill: parent
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: voiceFooter.top
+        anchors.bottomMargin: voiceFooter.visible ? Style.space(14) : 0
         contentWidth: width
         contentHeight: column.implicitHeight
         clip: true
@@ -524,7 +768,7 @@ Panel {
           width: panelFlick.width
           spacing: Style.space(14)
 
-          // ---------- Hero: mark · status · new session, daemon ----------
+          // ---------- Hero: mark · status · new session, More ----------
           PanelHero {
             id: hero
             visible: root.view === "home"
@@ -560,12 +804,15 @@ Panel {
                   onClicked: root.showFolders()
                 }
                 HeroButton {
-                  glyph: "󰇘"
-                  tooltip: strings.t("action.daemon")
-                  current: root.daemonShown
-                  hasCursor: root.hasKey("daemon")
-                  onHovered: root.pointAt("daemon")
-                  onClicked: root.daemonShown = !root.daemonShown
+                  id: moreButton
+                  objectName: "moreButton"
+                  glyph: "⋯"
+                  tooltip: strings.t("action.more")
+                  current: root.moreOpen
+                  hasCursor: root.hasKey("more")
+                  onHovered: root.pointAt("more")
+                  onClicked: root.toggleMore(false)
+                  Component.onCompleted: keyCatcher.moreTrigger = moreButton
                 }
               }
             }
@@ -577,77 +824,23 @@ Panel {
             width: parent.width
           }
 
-          // ---------- Daemon: versions, counts, controls ----------
-          Column {
-            visible: root.view === "home" && (root.daemonShown || root.stopped)
+          // A stopped daemon keeps its recovery controls in plain sight.
+          Row {
+            visible: root.view === "home" && root.stopped
             width: parent.width
             spacing: Style.space(8)
-
-            PlainText {
-              visible: felan.connected && felan.host !== null
-              width: parent.width
-              text: felan.host ? strings.t("daemon.versions").arg(felan.host.felanVersion || "?").arg(felan.host.daemonVersion || "?") : ""
-              color: root.dim
-              font.pixelSize: Style.font.bodySmall
+            ActionButton {
+              primary: true
+              text: strings.t("action.start")
+              hasCursor: root.hasKey("start")
+              onHovered: root.pointAt("start")
+              onClicked: if (root.opened && !root.voiceLocked && root.view === "home" && !root.moreOpen && root.stopped) felan.daemonCommand("start")
             }
-
-            PlainText {
-              visible: felan.connected && felan.host !== null
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: felan.host ? [
-                strings.tn("daemon.sessions", felan.host.sessions).arg(Commons.I18n.formatNumber(felan.host.sessions)),
-                strings.tn("daemon.runs", felan.host.runs).arg(Commons.I18n.formatNumber(felan.host.runs)),
-                strings.tn("daemon.processes", felan.host.processes).arg(Commons.I18n.formatNumber(felan.host.processes))
-              ].join("  ·  ") : ""
-              color: root.dim
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            Repeater {
-              model: felan.host ? felan.host.setupNeeds : []
-              PlainText {
-                required property string modelData
-                width: parent.width
-                wrapMode: Text.WordWrap
-                text: modelData
-                color: root.urgent
-                font.pixelSize: Style.font.bodySmall
-              }
-            }
-
-            Row {
-              spacing: Style.space(8)
-              ActionButton {
-                visible: root.stopped
-                primary: true
-                text: strings.t("action.start")
-                hasCursor: root.hasKey("start")
-                onHovered: root.pointAt("start")
-                onClicked: felan.daemonCommand("start")
-              }
-              ActionButton {
-                visible: !root.stopped
-                enabled: felan.connected && felan.action === ""
-                text: strings.t("action.restart")
-                hasCursor: root.hasKey("restart")
-                onHovered: root.pointAt("restart")
-                onClicked: felan.daemonCommand("restart")
-              }
-              ActionButton {
-                visible: !root.stopped
-                enabled: felan.connected && felan.action === ""
-                text: strings.t("action.stop")
-                hasCursor: root.hasKey("stop")
-                onHovered: root.pointAt("stop")
-                onClicked: felan.daemonCommand("stop")
-              }
-              ActionButton {
-                text: strings.t("action.logs")
-                hasCursor: root.hasKey("logs")
-                onHovered: root.pointAt("logs")
-                onClicked: { felan.showLogs(); root.close() }
-              }
+            ActionButton {
+              text: strings.t("action.logs")
+              hasCursor: root.hasKey("logs")
+              onHovered: root.pointAt("logs")
+              onClicked: if (root.opened && !root.voiceLocked && root.view === "home" && !root.moreOpen && root.stopped) { felan.showLogs(); root.close() }
             }
           }
 
@@ -777,10 +970,17 @@ Panel {
             }
           }
 
+          VoiceSettings {
+            id: voiceSettings
+            width: parent.width
+            visible: root.opened && root.view === "voice" && root.canConfigureVoice
+            panel: root
+          }
+
           // ---------- A view: every session to search, or a folder to start in ----------
           // A steady height, so the panel doesn't jump with each letter typed.
           Item {
-            visible: root.view !== "home"
+            visible: root.view === "search" || root.view === "folder"
             width: parent.width
             height: Style.space(460)
 
@@ -992,7 +1192,7 @@ Panel {
                 function onCursorChanged() {
                   if (!folderList.visible) return
                   if (root.cursor === 0) folderList.positionViewAtBeginning()
-                  else if (root.cursor - 1 < folderList.count) folderList.positionViewAtIndex(root.cursor - 1, ListView.Contain)
+                  else if (root.cursor - 1 >= 0 && root.cursor - 1 < folderList.count) folderList.positionViewAtIndex(root.cursor - 1, ListView.Contain)
                 }
               }
             }
@@ -1009,10 +1209,230 @@ Panel {
           }
         }
       }
+
+      // Like Omarchy's monitor menu, this stays inside the panel's surface,
+      // above the scroll area and footer. Dismissal consumes the entire click.
+      Item {
+        id: moreLayer
+        anchors.fill: parent
+        visible: root.opened && root.view === "home" && root.moreOpen && !root.voiceLocked
+        z: 10
+        Keys.onPressed: function(event) {
+          if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+            root.cursor = event.key === Qt.Key_Home ? 0 : Math.max(0, root.keyTargets.length - 1)
+            root.cursorActive = true
+            pointerGate.reset()
+            event.accepted = true
+          } else if (event.text && /^[a-z]$/i.test(event.text) && event.text !== "j" && event.text !== "k"
+              && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+            for (let i = 1; i <= root.keyTargets.length; i++) {
+              var index = ((root.cursorActive ? root.cursor : -1) + i) % root.keyTargets.length
+              var kind = root.keyTargets[index].kind
+              if (strings.t("action." + kind).toLowerCase().indexOf(event.text.toLowerCase()) === 0) {
+                root.pointAt(kind)
+                break
+              }
+            }
+            event.accepted = true
+          } else event.accepted = false
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          acceptedButtons: Qt.AllButtons
+          preventStealing: true
+          onPressed: root.closeMore()
+          onWheel: function(wheel) { wheel.accepted = true }
+        }
+
+        BorderSurface {
+          id: moreMenu
+          objectName: "moreMenu"
+          readonly property point triggerPosition: root.moreOpen && keyCatcher.moreTrigger
+            ? keyCatcher.moreTrigger.mapToItem(moreLayer, 0, keyCatcher.moreTrigger.height) : Qt.point(0, hero.height)
+          x: Math.max(0, Math.min(triggerPosition.x + (Commons.I18n.rightToLeft ? 0 : (keyCatcher.moreTrigger ? keyCatcher.moreTrigger.width : 0) - width), parent.width - width))
+          y: triggerPosition.y + Style.space(4)
+          width: Math.min(parent.width, Style.space(300))
+          implicitHeight: menuColumn.implicitHeight + contentTopInset + contentBottomInset
+          height: Math.min(implicitHeight, Math.max(0, parent.height - y))
+          color: Commons.Color.popups.background
+          radius: Style.cornerRadius
+          borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Style.normalBorderWidth)
+          padding: Style.spacing.sm
+          Accessible.role: Accessible.PopupMenu
+          Accessible.name: strings.t("action.more")
+
+          MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
+
+          Flickable {
+            id: menuScroll
+            x: moreMenu.contentLeftInset
+            y: moreMenu.contentTopInset
+            width: parent.width - moreMenu.contentLeftInset - moreMenu.contentRightInset
+            height: parent.height - moreMenu.contentTopInset - moreMenu.contentBottomInset
+            contentWidth: width
+            contentHeight: menuColumn.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            interactive: contentHeight > height
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            function revealCursor() {
+              if (!root.moreOpen || !root.cursorActive || root.cursor < 0 || root.cursor >= root.keyTargets.length) return
+              var rows = { settings: settingsMenuRow, logs: logsMenuRow, restart: restartMenuRow, stop: stopMenuRow }
+              var row = rows[root.keyTargets[root.cursor].kind]
+              if (!row) return
+              contentY = Math.max(0, Math.min(row.y, Math.max(contentY, row.y + row.height - height)))
+            }
+
+            Column {
+              id: menuColumn
+              width: menuScroll.width
+
+              MoreAction {
+                id: settingsMenuRow
+                objectName: "moreSettings"
+                kind: "settings"
+                text: strings.t("action.settings")
+                enabled: root.canConfigureVoice
+                Accessible.name: enabled ? strings.t("action.settingsShortcut") : text
+
+                PlainText {
+                  visible: settingsMenuRow.enabled
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.spacing.controlPaddingX
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "Ctrl+,"
+                  color: Util.alpha(Commons.Color.popups.text, 0.7)
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              MoreAction {
+                id: logsMenuRow
+                objectName: "moreLogs"
+                kind: "logs"
+                text: strings.t("action.logs")
+                enabled: !felan.cliMissing
+              }
+
+              MoreAction {
+                id: restartMenuRow
+                objectName: "moreRestart"
+                kind: "restart"
+                text: strings.t("action.restart")
+                enabled: felan.connected && felan.action === ""
+              }
+
+              Item {
+                width: parent.width
+                height: Style.space(8)
+                PanelSeparator { anchors.verticalCenter: parent.verticalCenter; foreground: Commons.Color.popups.text }
+              }
+
+              MoreAction {
+                id: stopMenuRow
+                objectName: "moreStop"
+                kind: "stop"
+                enabled: restartMenuRow.enabled
+                Accessible.name: strings.t("action.stop")
+
+                PlainText {
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.spacing.controlPaddingX
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: strings.t("action.stop")
+                  color: Commons.Color.urgent
+                  font.family: Style.font.family
+                }
+              }
+
+              PlainText {
+                visible: !root.canConfigureVoice
+                width: parent.width
+                padding: Style.spacing.controlPaddingX
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+                text: !felan.connected || !root.voiceConnected ? strings.t("voice.settingsDisconnected") : strings.t("voice.unsupported")
+                color: Util.alpha(Commons.Color.popups.text, 0.75)
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              Column {
+                visible: felan.connected && felan.host !== null
+                width: parent.width
+                spacing: Style.space(8)
+
+                PanelSeparator { foreground: Commons.Color.popups.text }
+
+                PlainText {
+                  width: parent.width
+                  leftPadding: Style.spacing.controlPaddingX
+                  rightPadding: leftPadding
+                  wrapMode: Text.WordWrap
+                  elide: Text.ElideNone
+                  text: felan.host ? strings.t("daemon.versions").arg(felan.host.felanVersion || "?").arg(felan.host.daemonVersion || "?") : ""
+                  color: Util.alpha(Commons.Color.popups.text, 0.75)
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                PlainText {
+                  width: parent.width
+                  leftPadding: Style.spacing.controlPaddingX
+                  rightPadding: leftPadding
+                  wrapMode: Text.WordWrap
+                  elide: Text.ElideNone
+                  text: felan.host ? [
+                    strings.tn("daemon.sessions", felan.host.sessions).arg(Commons.I18n.formatNumber(felan.host.sessions)),
+                    strings.tn("daemon.runs", felan.host.runs).arg(Commons.I18n.formatNumber(felan.host.runs)),
+                    strings.tn("daemon.processes", felan.host.processes).arg(Commons.I18n.formatNumber(felan.host.processes))
+                  ].join("  ·  ") : ""
+                  color: Util.alpha(Commons.Color.popups.text, 0.75)
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Repeater {
+                  model: felan.host ? felan.host.setupNeeds : []
+                  PlainText {
+                    required property string modelData
+                    width: parent.width
+                    leftPadding: Style.spacing.controlPaddingX
+                    rightPadding: leftPadding
+                    wrapMode: Text.WordWrap
+                    elide: Text.ElideNone
+                    text: modelData
+                    color: Commons.Color.urgent
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                }
+              }
+            }
+
+            Connections {
+              target: root
+              function onMoreOpenChanged() { if (root.moreOpen) menuScroll.contentY = 0 }
+              function onCursorChanged() { menuScroll.revealCursor() }
+              function onCursorActiveChanged() { menuScroll.revealCursor() }
+            }
+          }
+        }
+      }
     }
   }
 
   // ---- Pieces --------------------------------------------------------------------------
+
+  component MoreAction: PopupMenuRow {
+    required property string kind
+    opacity: enabled ? 1 : 0.4
+    highlighted: root.hasKey(kind)
+    Accessible.role: Accessible.MenuItem
+    Accessible.name: text
+    Accessible.onPressAction: root.activateMore(kind)
+    onHoveredChanged: if (hovered) root.pointAt(kind)
+    onTriggered: root.activateMore(kind)
+  }
 
   component PlainText: Text {
     textFormat: Text.PlainText
@@ -1030,6 +1450,9 @@ Panel {
     property string tooltip: ""
     property bool hasCursor: false
     property bool current: false
+    Accessible.role: Accessible.Button
+    Accessible.name: tooltip
+    Accessible.onPressAction: clicked()
     implicitWidth: Style.space(32)
     implicitHeight: implicitWidth
     radius: Style.cornerRadius

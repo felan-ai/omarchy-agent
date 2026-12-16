@@ -1,6 +1,8 @@
 import Quickshell
+import Quickshell.Io
 import QtQuick
 import qs.Commons as Commons
+import qs.Ui
 
 // Drives the real Panel.qml against tools/fake-daemon.mjs: connects over the
 // socket, opens the panel, checks what it shows, and saves a picture of each
@@ -12,6 +14,31 @@ ShellRoot {
   readonly property string scenario: Quickshell.env("FELAN_BAR_SCENARIO") || "running"
   readonly property string shots: Quickshell.env("FELAN_BAR_SHOTS") || ""
   property int failures: 0
+  property var fixtureCallback: null
+  property var fixtureResult: null
+
+  // Only private test controls/observations; never a desktop executable.
+  function fixture(action, then) {
+    if (fixtureCallback) { check("fixture commands are sequential", false, true); finish(); return }
+    fixtureCallback = then
+    fixtureResult = null
+    fixtureProcess.command = ["fixture", action]
+    fixtureProcess.running = true
+  }
+  Process {
+    id: fixtureProcess
+    stdout: SplitParser { onRead: function(data) { shell.fixtureResult = JSON.parse(data) } }
+    onExited: function(code) {
+      var callback = shell.fixtureCallback
+      shell.fixtureCallback = null
+      if (code !== 0 || !shell.fixtureResult || !shell.fixtureResult.ok) {
+        shell.check("private fixture command succeeds with a response", false, true)
+        shell.finish()
+        return
+      }
+      callback(shell.fixtureResult)
+    }
+  }
 
   function check(name, got, want) {
     if (String(got) === String(want)) console.log("  ok   " + name)
@@ -21,17 +48,18 @@ ShellRoot {
     }
   }
 
-  function shot(name, then) {
+  function shot(name, then, item) {
     if (shots === "") { then(); return }
     // Tight around the panel, which hangs below the bar button.
-    for (var i = 0; i < barPanel.children.length; i++) {
+    for (var i = 0; !item && i < barPanel.children.length; i++) {
       var child = barPanel.children[i]
       if (child.contentWidth !== undefined && child.visible) stage.height = child.y + child.height + 20
     }
-    stage.grabToImage(function(result) {
-      result.saveToFile(shots + "/" + scenario + "-" + name + (Quickshell.env("FELAN_BAR_THEME") ? "-" + Quickshell.env("FELAN_BAR_THEME") : "") + ".png")
+    var started = (item || stage).grabToImage(function(result) {
+      check("saved " + name, result.saveToFile(shots + "/" + scenario + "-" + name + (Quickshell.env("FELAN_BAR_THEME") ? "-" + Quickshell.env("FELAN_BAR_THEME") : "") + ".png"), true)
       then()
     })
+    if (!started) { check("capture " + name, false, true); then() }
   }
 
   // Waits for a condition, then runs the next step; gives up after 8s.
@@ -70,6 +98,11 @@ ShellRoot {
 
   function run() {
     until("the daemon", function() { return daemon.connected && daemon.loaded && (daemon.tiles.length > 0 || scenario === "old" || scenario === "live") }, function() {
+      if (scenario !== "live" && daemon.endpoint !== Quickshell.env("FELAN_BAR_SOCKET")) {
+        check("daemon endpoint stays inside fixture", daemon.endpoint, Quickshell.env("FELAN_BAR_SOCKET"))
+        finish()
+        return
+      }
       barPanel.open()
       later(scenario === "live" ? 2500 : 400, function() {
         if (scenario === "live") liveDaemon()
@@ -77,6 +110,7 @@ ShellRoot {
         else if (scenario === "waiting") waiting()
         else if (scenario === "limit") limit()
         else if (scenario === "old") old()
+        else voiceCases.run()
       })
     })
   }
@@ -216,7 +250,7 @@ ShellRoot {
       check("into gamma", barPanel.folder, base + "/gamma")
       key(Qt.Key_Return)
       check("Enter on New session here starts it and closes", barPanel.opened, false)
-      finish()
+      voiceCases.run()
     })
   }
 
@@ -225,8 +259,8 @@ ShellRoot {
     check("status line", barPanel.statusLine, "1 session needs you")
     check("the bar icon asks for attention", daemon.barState, "attention")
     check("the notice is the waiting session", barPanel.noticeKind, "waiting")
-    barPanel.daemonShown = true
-    later(300, function() { shot("panel", finish) })
+    barPanel.toggleMore(false)
+    later(300, function() { shot("more-menu", function() { barPanel.closeMore(); voiceCases.run() }) })
   }
 
   function limit() {
@@ -242,11 +276,13 @@ ShellRoot {
   function liveDaemon() {
     console.log("live daemon")
     check("connected", daemon.connected, true)
+    check("live inspection never starts the Voice bridge", barPanel.voice && barPanel.voice._processActive, false)
     console.log("  info status: " + barPanel.statusLine + "; sessions: " + daemon.sessions.length
       + "; usage request: " + daemon.canReadSubscriptions + "; tiles: " + daemon.tiles.map(function(t) { return t.name }).join(","))
-    barPanel.daemonShown = true
+    barPanel.toggleMore(false)
     later(300, function() {
       shot("panel", function() {
+        barPanel.closeMore()
         barPanel.showSearch()
         until("every session to load", function() { return !daemon.allLoading }, function() {
           check("every session read", daemon.allError, "")
@@ -268,8 +304,28 @@ ShellRoot {
     console.log("old daemon")
     check("no usage request", daemon.canReadSubscriptions, false)
     check("no sign-in tiles it couldn't follow up", daemon.tiles.length, 0)
-    later(100, function() { shot("panel", finish) })
+    later(100, function() { shot("panel", function() { voiceCases.run() }) })
   }
+
+  property alias focusProbe: focusProbe
+
+  PluginBarApi {
+    id: barApi
+    pluginId: "felan.bar"
+    moduleName: "felan.bar"
+    foreground: Commons.Color.foreground
+    barForeground: foreground
+    background: Commons.Color.background
+    urgent: Commons.Color.urgent
+    fontFamily: "sans-serif"
+    barSize: 32
+    property int requests: 0
+    property int releases: 0
+    _requestPopout: function(owner) { requests++; activePopout = owner }
+    _releasePopout: function(owner) { releases++; if (activePopout === owner) activePopout = null }
+  }
+
+  VoiceCases { id: voiceCases; harness: shell; panel: barPanel; bar: barApi }
 
   FloatingWindow {
     implicitWidth: 420
@@ -291,9 +347,12 @@ ShellRoot {
 
       BarPanel {
         id: barPanel
+        bar: barApi
         width: 32
         height: 26
       }
+
+      TextInput { id: focusProbe; width: 1; height: 1; opacity: 0 }
     }
   }
 

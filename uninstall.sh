@@ -13,6 +13,10 @@ if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
   exit 0
 fi
 
+# Restore the stock dictation hold pair before removing the Felan panel.
+# A damaged managed block stops uninstall rather than losing its recovery state.
+set_voice_key off
+
 # ---- Bar ------------------------------------------------------------------------
 # Changed through the running shell. Without one, the link and what install
 # recorded stay, so running this again in the desktop session finishes it.

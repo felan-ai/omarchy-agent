@@ -12,11 +12,14 @@ CHECKOUT="${FELAN_OMARCHY_HOME:-$HOME/.local/share/felan-omarchy}"
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--bar replace|add|skip] [--no-default] [--skip-felan] [--yes]
+Usage: install.sh [--bar replace|add|skip] [--voice-key right-option|off] [--no-default] [--skip-felan] [--yes]
 
   --bar replace   Put the Felan panel in the bar in place of Omarchy's Agents panel
   --bar add       Put the Felan panel in the bar next to the Agents panel
   --bar skip      Leave the bar alone
+  --voice-key right-option  Replace Right Option dictation with Felan Voice
+  --voice-key off           Remove that override; Omarchy's bindings apply again
+                           Omit --voice-key to leave keyboard bindings alone
   --no-default    Offer Felan under Setup > Default Agent without choosing it
   --skip-felan    Don't install Felan when it is missing
   --yes           Don't ask; without --bar this adds the panel next to Agents
@@ -24,6 +27,7 @@ EOF
 }
 
 bar_mode=""
+voice_key=""
 set_default=true
 install_felan=true
 assume_yes=false
@@ -34,6 +38,14 @@ while (($#)); do
   --bar)
     bar_mode=${2:-}
     [[ $bar_mode =~ ^(replace|add|skip)$ ]] || {
+      usage >&2
+      exit 1
+    }
+    shift 2
+    ;;
+  --voice-key)
+    voice_key=${2:-}
+    [[ $voice_key =~ ^(right-option|off)$ ]] || {
       usage >&2
       exit 1
     }
@@ -278,6 +290,9 @@ if [[ $bar_mode != skip ]]; then
     warn "  $hint"
   fi
 fi
+
+# Don't displace dictation if the CLI or panel installation failed.
+if [[ -n $voice_key ]]; then set_voice_key "$voice_key"; fi
 
 say ""
 if ((path_added)); then
