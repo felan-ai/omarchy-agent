@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y lua5.4 jq shellcheck
+      - name: ShellCheck
+        run: shellcheck -x install.sh uninstall.sh lib/common.sh bin/* tests/*.sh
+      - name: Panel logic
+        run: node --test tests/*.test.mjs
+      - name: Installer
+        run: bash tests/installer.test.sh
